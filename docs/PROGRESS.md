@@ -1,5 +1,9 @@
 # 開發進度
 
+## Build 11 候選：iOS Files 掛載（尚未建置或真機驗收）
+
+新增 `App/IOSMount.inc`，沿用 iSH 的資料夾選擇與 security-scoped bookmark 設計，以固定 ARM64 核心的 `fs_register`/`realfs` 接入 `mount -t ios . /mnt/ios`。取消選擇回傳錯誤；重啟恢復成功掛載的 bookmark，umount 清除。限制 host symlink 跟隨及特殊檔案操作；一般讀寫、目錄、刪除、改名路徑已接入。提供者協調只涵蓋開啟與路徑操作，iCloud 等遠端提供者仍需實測。核心修補移除可能跨 umount 失效的 thread-local mount cache，並初始化空 mount options。尚未在 Xcode 編譯或真機驗收，不得視為已完成。iSH 1:1 UI 移植、背景及定位回歸另待實作與驗證。參考 iSH `app/iOSFS.m`（Noah Peeters，2019），固定來源 `2ff21d88b3967650aec9a5d5425142340bb43886`。
+
 ## 2026-12-06 · /dev/location 背景定位裝置（原始碼待實機驗證）
 
 加入 CoreLocation-backed guest character device `/dev/location`（major 240, minor 1）。只有客體明確開啟唯讀裝置時才請求定位權限並啟動 CLLocationManager；最後一個 fd 關閉時停止更新。每次取得新定位才回傳一行 `+latitude,+longitude`，讀取會等待下一次更新，客體不會自動將座標寫入日誌。App 選單提供操作與停止指示。Info.plist 宣告 Always/When-In-Use 用途與 location 背景模式，連結 CoreLocation。此修改不保證永久背景執行，iOS 可暫停或終止 App。尚未在 Xcode 與實機驗證；需檢查定位提示、拒絕授權時返回、Ctrl+C 停止及 Safari 跨 App localhost 傳輸。

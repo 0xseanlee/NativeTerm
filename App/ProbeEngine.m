@@ -641,6 +641,8 @@ static void ConfigureLocation(void) {
     }
 }
 
+#include "IOSMount.inc"
+
 typedef enum { GuestDNSDisabled, GuestDNSOptional, GuestDNSRequired } GuestDNSMode;
 
 static int Boot(NSURL *root, NSURL *socketPrefix, GuestDNSMode dns, ProbeReporter report) {
@@ -668,6 +670,7 @@ static int Boot(NSURL *root, NSURL *socketPrefix, GuestDNSMode dns, ProbeReporte
     ConfigureBundledTools(report);
     ConfigureClipboard();
     ConfigureLocation();
+    ConfigureIOSMounts(dns == GuestDNSOptional && ![root.path containsString:@"/UITests/"], report);
     error = create_stdio("/dev/null", MEM_MAJOR, DEV_NULL_MINOR);
     if (error < 0) {
         return error;
