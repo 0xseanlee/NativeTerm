@@ -32,9 +32,11 @@ static const char guestEnvironment[] =
 
 static const char terminalEnvironment[] =
     "TERM=xterm-256color\0HOME=/root\0PATH=/usr/sbin:/usr/bin:/sbin:/bin\0PYTHONMALLOC=malloc\0"
+    "ENV=/root/.ashrc\0"
     "PS1=linux:\\w# \0";
 static const char terminalWithBundledTools[] =
     "TERM=xterm-256color\0HOME=/root\0PATH=" BUNDLED_TOOLS_PATH ":/usr/sbin:/usr/bin:/sbin:/bin\0PYTHONMALLOC=malloc\0"
+    "ENV=/root/.ashrc\0"
     "PS1=linux:\\w# \0";
 static bool bundledToolsMounted;
 
@@ -93,6 +95,8 @@ static void StopWatching(ProbeChild *child, bool cancel) {
 
 static int StartShellWithEnvironment(const char *script, ProbeChild *child, const char *environment) {
     const char interactive[] = "/bin/sh\0-i\0";
+    const char loginInteractive[] = "/bin/sh\0-il\0";
+    bool login = environment == terminalEnvironment || environment == terminalWithBundledTools;
     NSMutableData *arguments = nil;
     if (script) {
         const char command[] = "/bin/sh\0-c";
@@ -100,7 +104,7 @@ static int StartShellWithEnvironment(const char *script, ProbeChild *child, cons
         [arguments appendBytes:script length:strlen(script) + 1];
         [arguments increaseLengthBy:1];
     }
-    int error = do_execve("/bin/sh", script ? 3 : 2, script ? arguments.bytes : interactive,
+    int error = do_execve("/bin/sh", script ? 3 : 2, script ? arguments.bytes : (login ? loginInteractive : interactive),
                          environment);
     if (error == 0) {
         if (child) {
