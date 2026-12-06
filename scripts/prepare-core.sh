@@ -22,7 +22,8 @@ mkdir -p "$work/dependencies" "$work/assets" "$build"
 if [[ ! -x "$tools_dir/bin/meson" || ! -x "$tools_dir/bin/ninja" ||
       ! -x "$tools_dir/bin/python" ]] ||
     ! "$tools_dir/bin/python" -c 'import ziglang' 2>/dev/null; then
-    python3 -m venv "$tools_dir"
+    "${Python3_ROOT_DIR:+$Python3_ROOT_DIR/bin/}python3" -m venv "$tools_dir"
+    "$tools_dir/bin/python" -m pip install --upgrade pip
     "$tools_dir/bin/python" -m pip install meson==1.12.1 ninja==1.13.2 ziglang==0.15.2
 fi
 cat > "$tools_dir/bin/ld.lld" <<'WRAPPER'
