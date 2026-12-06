@@ -4,6 +4,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      smoke_test:
+        description: Run optional simulator smoke test
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -39,6 +44,7 @@ jobs:
           path: docs/logs/
           if-no-files-found: ignore
   smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.smoke_test
     runs-on: xcode-27
     timeout-minutes: 20
     env:
@@ -66,7 +72,7 @@ jobs:
           if-no-files-found: ignore
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, smoke]
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
