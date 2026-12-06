@@ -95,7 +95,9 @@ static void StopWatching(ProbeChild *child, bool cancel) {
 
 static int StartShellWithEnvironment(const char *script, ProbeChild *child, const char *environment) {
     const char interactive[] = "/bin/sh\0-i\0";
-    const char loginInteractive[] = "/bin/sh\0-il\0";
+    // Ignore accidental EOF at the interactive ash prompt, not in foreground
+    // applications or non-interactive scripts. Explicit exit remains available.
+    const char loginInteractive[] = "/bin/sh\0-il\0-o\0ignoreeof\0";
     bool login = environment == terminalEnvironment || environment == terminalWithBundledTools;
     NSMutableData *arguments = nil;
     if (script) {
@@ -104,7 +106,7 @@ static int StartShellWithEnvironment(const char *script, ProbeChild *child, cons
         [arguments appendBytes:script length:strlen(script) + 1];
         [arguments increaseLengthBy:1];
     }
-    int error = do_execve("/bin/sh", script ? 3 : 2, script ? arguments.bytes : (login ? loginInteractive : interactive),
+    int error = do_execve("/bin/sh", script ? 3 : (login ? 4 : 2), script ? arguments.bytes : (login ? loginInteractive : interactive),
                          environment);
     if (error == 0) {
         if (child) {
@@ -1562,9 +1564,29 @@ static int LoggedGuestPID(SessionRegressionRun *run, NSString *label) {
 
 static BOOL TestSerialClose(NTTerminalEngine *engine, NSUInteger index, ProbeReporter report) {
     SessionRegressionRun *run = OpenRegressionSession(engine, report);
-    if (!ExpectPTY(run.session.logURL, "linux:/# ", report)) {
+    if (!ExpectPTY(run.session.logURL, "# ", report)) {
         [run.session close];
         return NO;
+    }
+    if (index == 0) {
+        SendRegressionLine(run, @"NT_EOF_PID=$; cd /tmp; printf '\\nNT_EOF_READY\\n'");
+        if (!ExpectPTY(run.session.logURL, "\r\nNT_EOF_READY\r\n", report)) {
+            [run.session close];
+            return NO;
+        }
+        // Send the actual terminal EOF control byte, not a printed "^D".
+        const unsigned char eof = 4;
+        [run.session sendInput:[NSData dataWithBytes:&eof length:1]];
+        if (!ExpectPTY(run.session.logURL, "Use \"exit\" to leave shell.", report)) {
+            [run.session close];
+            return NO;
+        }
+        SendRegressionLine(run, @"test \"$NT_EOF_PID\" = \"$\" && test \"$PWD\" = /tmp && printf '\\nNT_EOF_PRESERVED\\n'");
+        if (!ExpectPTY(run.session.logURL, "\r\nNT_EOF_PRESERVED\r\n", report)) {
+            [run.session close];
+            return NO;
+        }
+        report(@"[session] Ctrl+D preserves PID, shell variable, and cwd");
     }
     NSString *marker = [NSString stringWithFormat:@"NT_CYCLE_%lu", (unsigned long)index];
     SendRegressionLine(run, [NSString stringWithFormat:@"printf '\\n%@\\n'; exit 0", marker]);
@@ -1576,8 +1598,8 @@ static BOOL TestSerialClose(NTTerminalEngine *engine, NSUInteger index, ProbeRep
 static BOOL TestParallelClose(NTTerminalEngine *engine, NSUInteger index, ProbeReporter report) {
     SessionRegressionRun *first = OpenRegressionSession(engine, report);
     SessionRegressionRun *second = OpenRegressionSession(engine, report);
-    if (!ExpectPTY(first.session.logURL, "linux:/# ", report) ||
-        !ExpectPTY(second.session.logURL, "linux:/# ", report)) {
+    if (!ExpectPTY(first.session.logURL, "# ", report) ||
+        !ExpectPTY(second.session.logURL, "# ", report)) {
         [first.session close];
         [second.session close];
         return NO;

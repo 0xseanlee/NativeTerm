@@ -267,3 +267,8 @@ M4 iMac、Xcode 27.0（27A266a）、iOS Simulator SDK 27.0、iPhone 18 Pro 模�
 ## Build 13 — single ellipsis extension menu
 
 Replace the extra shell icon with a native ellipsis menu in the original iSH keyboard row. Nested shell actions, Local Script, Files mount management (separate script editor; no commands inserted into active PTY), live location-device reader count, clipboard, search, PTY log export and advanced controls. The info button retains text size and About. Existing location startup configuration, mount driver, root filesystem and iSH controls are unchanged. Mount bookmark names are not treated as live mount status; the list action runs mount. Physical-device and visual validation remain pending. Full iSH About/settings storyboard and renderer are still not ported.
+
+
+## Build 14 — Protect interactive shells from accidental Ctrl+D
+
+Launch real terminal login shells with `/bin/sh -il -o ignoreeof`. Explicit `exit`, UI close, foreground program EOF and noninteractive scripts are unchanged. Session regression now sends byte 0x04 and checks that ash remains alive with its previous PID, variable and cwd. Relax obsolete hardcoded `linux:/# ` prompt expectation because login profiles can change PS1. BusyBox ash may still exit after its built-in limit of consecutive EOFs, or if the user disables ignoreeof; this is not an absolute EOF interception. Device and simulator runtime tests are pending.
