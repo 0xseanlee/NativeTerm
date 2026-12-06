@@ -465,6 +465,11 @@ static void ConfigureClipboard(void) {
 // NativeTerm /dev/location: explicit-open CoreLocation bridge.
 // Reading this device starts location updates; closing the last reader stops them.
 // No position is persisted by the host bridge.
+static atomic_uint ntLocationReaderCount;
+NSUInteger NTLocationReaderCount(void) {
+    return atomic_load_explicit(&ntLocationReaderCount, memory_order_relaxed);
+}
+
 @interface NTLocationTracker : NSObject <CLLocationManagerDelegate> {
 @public
     lock_t locationLock;
@@ -578,6 +583,7 @@ static int OpenLocation(int major, int minor, struct fd *fd) {
     fd->data = (void *)CFBridgingRetain(file);
     lock(&tracker->locationLock);
     tracker->locationReaders++;
+    atomic_store_explicit(&ntLocationReaderCount, tracker->locationReaders, memory_order_relaxed);
     unlock(&tracker->locationLock);
     dispatch_async(dispatch_get_main_queue(), ^{ [tracker refreshTracking]; });
     return 0;
@@ -623,6 +629,7 @@ static int CloseLocation(struct fd *fd) {
     NTLocationTracker *tracker = file.tracker;
     lock(&tracker->locationLock);
     if (tracker->locationReaders) tracker->locationReaders--;
+    atomic_store_explicit(&ntLocationReaderCount, tracker->locationReaders, memory_order_relaxed);
     unlock(&tracker->locationLock);
     dispatch_async(dispatch_get_main_queue(), ^{ [tracker refreshTracking]; });
     return 0;

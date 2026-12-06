@@ -262,3 +262,8 @@ M4 iMac、Xcode 27.0（27A266a）、iOS Simulator SDK 27.0、iPhone 18 Pro 模�
 ## Build 12 — iSH 原始工具列移植
 
 固定 iSH revision 2ff21d88b3967650aec9a5d5425142340bb43886，直接引入原版 BarButton、ArrowBarButton Objective-C 程式、Paste/Hide Keyboard 原始 PDF assets。依 Terminal.storyboard 與 resizeBar 版面移除 NativeTerm 頂底常駐工具列，沿用原版 keyboard row 順序、尺寸及箭頭拖曳連發，額外一個 shell 選擇按鈕。保留 SwiftTerm renderer、原設定選單與 scripts 入口，並非完整 iSH About storyboard 或 renderer 移植。使用 dark palette、12pt regular font。Build 11 掛載與定位程式未變。尚無真機像素及行為驗收；現有舊工具列 UI tests 需改寫。
+
+
+## Build 13 — single ellipsis extension menu
+
+Replace the extra shell icon with a native ellipsis menu in the original iSH keyboard row. Nested shell actions, Local Script, Files mount management (separate script editor; no commands inserted into active PTY), live location-device reader count, clipboard, search, PTY log export and advanced controls. The info button retains text size and About. Existing location startup configuration, mount driver, root filesystem and iSH controls are unchanged. Mount bookmark names are not treated as live mount status; the list action runs mount. Physical-device and visual validation remain pending. Full iSH About/settings storyboard and renderer are still not ported.

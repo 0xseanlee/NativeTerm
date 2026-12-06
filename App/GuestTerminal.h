@@ -25,6 +25,8 @@ typedef void (^NTTerminalExit)(int status, NSString * _Nullable error);
 // Clipboard access is initiated by foreground UIKit actions.
 void NTImportClipboardText(NSString * _Nullable text);
 void NTCopyClipboardText(NSString *text);
+// Number of currently open guest location devices (not a GPS availability guarantee).
+NSUInteger NTLocationReaderCount(void);
 
 @interface NTTerminalEngine : NSObject
 // A nil rootDirectory gives isolated engine probes a fresh temporary root.

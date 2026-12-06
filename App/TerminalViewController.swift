@@ -11,7 +11,7 @@ private final class TerminalKeys: UIInputView {
     private let arrow = ArrowBarButton(frame: .zero)
     private var widths: [NSLayoutConstraint] = []
     private var edges: [NSLayoutConstraint] = []
-    var sessionActions: (() -> [UIMenuElement])?
+    var extensionActions: (() -> [UIMenuElement])?
     var settingsActions: (() -> [UIMenuElement])?
     private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     override var intrinsicContentSize: CGSize {
@@ -57,17 +57,17 @@ private final class TerminalKeys: UIInputView {
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         keys.addArrangedSubview(spacer)
         let session = UIButton(type: .system)
-        session.setImage(UIImage(systemName: "square.on.square"), for: .normal)
-        session.accessibilityLabel = "Shell sessions"
-        session.accessibilityIdentifier = "terminal.sessions"
+        session.setImage(UIImage(systemName: "ellipsis"), for: .normal)
+        session.accessibilityLabel = "More functions"
+        session.accessibilityIdentifier = "terminal.more"
         session.showsMenuAsPrimaryAction = true
         session.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
-            completion(self?.sessionActions?() ?? [])
+            completion(self?.extensionActions?() ?? [])
         }])
         addFixed(session)
         let settings = UIButton(type: .infoLight)
         settings.accessibilityLabel = "Settings"
-        settings.accessibilityIdentifier = "terminal.more"
+        settings.accessibilityIdentifier = "terminal.settings"
         settings.showsMenuAsPrimaryAction = true
         settings.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
             completion(self?.settingsActions?() ?? [])
@@ -203,6 +203,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         let view: GuestTerminalView
         let number: Int
         var session: NTTerminalSession?
+        var logURL: URL?
         var status = "Starting Alpine…"
         var closing = false
 
@@ -257,6 +258,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
     }
     #endif
     private lazy var scriptEditor = LocalScriptViewController(engine: engine)
+    private lazy var mountEditor = LocalScriptViewController(engine: engine)
     private let viewport = UIView()
     private let header = UIStackView()
     private let footer = UIStackView()
@@ -484,61 +486,159 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
                 if let tab { self?.select(tab) }
             }
         }
-        actions.append(UIAction(title: "Close shell", attributes: .destructive) { [weak self] _ in self?.closeTerminal() })
+        actions.append(UIAction(title: "Close shell", attributes: selected?.closing == false ? .destructive : [.destructive, .disabled]) { [weak self] _ in self?.closeTerminal() })
         return actions
     }
 
-    private func moreActions() -> [UIMenuElement] {
-        let active = selected != nil
-        let fontItems = [
-            UIAction(title: "Larger text", image: UIImage(systemName: "textformat.size.larger")) { [weak self] _ in
-                guard let self else { return }
-                setFontSize(fontSize + 1)
-            },
-            UIAction(title: "Smaller text", image: UIImage(systemName: "textformat.size.smaller")) { [weak self] _ in
-                guard let self else { return }
-                setFontSize(fontSize - 1)
-            },
-            UIAction(title: "Reset text size") { [weak self] _ in self?.setFontSize(Self.defaultFontSize) },
-        ]
-        let symbols = Self.symbols.map { symbol in
-            UIAction(title: symbol, state: selectedSymbols.contains(symbol) ? .on : .off) { [weak self] _ in
-                self?.toggleSymbol(symbol)
-            }
-        }
-        var actions: [UIMenuElement] = [
-            UIAction(title: "Scripts & output", image: UIImage(systemName: "doc.text")) { [weak self] _ in
-                guard let self else { return }
-                present(UINavigationController(rootViewController: scriptEditor), animated: true)
-            },
-            UIAction(title: "Background location (/dev/location)", image: UIImage(systemName: "location")) { [weak self] _ in
-                guard let self else { return }
-                let alert = UIAlertController(
-                    title: "Background location",
-                    message: "Run cat /dev/location to request location access and stream coordinates. While it stays open, iOS may allow background execution. Stop the command with Ctrl+C to stop updates. Location permission is controlled in iOS Settings; background execution is not guaranteed.",
-                    preferredStyle: .alert)
+    // The info button retains appearance controls. All NativeTerm-specific
+    // tools live in the one extra ellipsis button.
+    private func appearanceActions() -> [UIMenuElement] {
+        [
+            UIMenu(title: "Text size", image: UIImage(systemName: "textformat.size"), children: [
+                UIAction(title: "Larger text") { [weak self] _ in
+                    guard let self else { return }
+                    setFontSize(fontSize + 1)
+                },
+                UIAction(title: "Smaller text") { [weak self] _ in
+                    guard let self else { return }
+                    setFontSize(fontSize - 1)
+                },
+                UIAction(title: "Reset text size") { [weak self] _ in
+                    self?.setFontSize(Self.defaultFontSize)
+                }
+            ]),
+            UIAction(title: "About NativeTerm", image: UIImage(systemName: "info.circle")) { [weak self] _ in
+                let alert = UIAlertController(title: "NativeTerm", message: "ARM64 Alpine Linux • iSH keyboard controls\nNativeTerm and iSH source code are available under GPLv3.", preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
-                self.present(alert, animated: true)
-            },
+                self?.present(alert, animated: true)
+            }
+        ]
+    }
+
+    private func moreActions() -> [UIMenuElement] {
+        let active = selected?.session != nil && selected?.closing == false
+        let readers = NTLocationReaderCount()
+        let clipboard = UIMenu(title: "Clipboard", image: UIImage(systemName: "clipboard"), children: [
             UIAction(title: "Read clipboard into guest") { _ in
                 NTImportClipboardText(UIPasteboard.general.string)
             },
-            UIAction(title: "Search terminal", image: UIImage(systemName: "magnifyingglass"),
-                     attributes: active ? [] : .disabled) { [weak self] _ in self?.openSearch() },
             UIAction(title: "Copy selection", attributes: selected?.view.selectionActive == true ? [] : .disabled) {
                 [weak self] _ in self?.copySelection()
+            }
+        ])
+        return [
+            UIMenu(title: "Terminal sessions", image: UIImage(systemName: "terminal"), children: shellActions()),
+            UIAction(title: "Local Script", image: UIImage(systemName: "doc.text")) { [weak self] _ in
+                guard let self else { return }
+                present(UINavigationController(rootViewController: scriptEditor), animated: true)
             },
-            UIAction(title: "Follow output", attributes: active ? [] : .disabled) { [weak self] _ in
-                self?.selected?.view.scroll(toPosition: 1)
+            UIMenu(title: "Files mounts", image: UIImage(systemName: "folder"), children: mountActions()),
+            UIAction(title: "Background location", subtitle: readers > 0 ? "\(readers) open reader(s)" : "No open reader", image: UIImage(systemName: "location")) { [weak self] _ in
+                self?.showLocationStatus()
             },
-            UIMenu(title: "Text size", children: fontItems),
-
+            UIMenu(options: .displayInline, children: [
+                UIAction(title: "Search terminal", image: UIImage(systemName: "magnifyingglass"),
+                         attributes: selected == nil ? .disabled : []) { [weak self] _ in self?.openSearch() },
+                clipboard,
+                UIAction(title: "Export terminal log", image: UIImage(systemName: "doc"),
+                         attributes: selected?.logURL == nil ? .disabled : []) { [weak self] _ in self?.exportTerminalLog() },
+                UIAction(title: "Follow output", image: UIImage(systemName: "arrow.down.to.line"),
+                         attributes: selected == nil ? .disabled : []) { [weak self] _ in self?.selected?.view.scroll(toPosition: 1) }
+            ]),
+            UIMenu(title: "Advanced", image: UIImage(systemName: "gearshape"), children: [
+                UIAction(title: "Interrupt (Ctrl+C)", attributes: active ? [] : .disabled) { [weak self] _ in self?.interrupt() },
+                UIAction(title: "Script logs (stdout / stderr)") { [weak self] _ in
+                    guard let self else { return }
+                    present(UINavigationController(rootViewController: scriptEditor), animated: true)
+                }
+            ])
         ]
-        actions.append(UIAction(title: "Close session", image: UIImage(systemName: "xmark"),
-                                attributes: active && selected?.closing == false ? .destructive : .disabled) {
-            [weak self] _ in self?.closeTerminal()
-        })
+    }
+
+    private func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private func mountActions() -> [UIMenuElement] {
+        var actions: [UIMenuElement] = [
+            UIAction(title: "List mounted filesystems", image: UIImage(systemName: "list.bullet")) { [weak self] _ in
+                self?.openMountScript("mount\n")
+            },
+            UIAction(title: "Mount folder at /mnt/ios", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
+                self?.prepareMount("/mnt/ios")
+            },
+            UIAction(title: "Mount at another path…") { [weak self] _ in self?.askMountPath() }
+        ]
+        // These keys describe persisted bookmarks, not verified live mounts.
+        // The list command above is the authoritative current mount table.
+        let saved = UserDefaults.standard.dictionary(forKey: "NativeTerm.IOSMounts.v1") ?? [:]
+        let paths = Set(saved.keys).union(["/mnt/ios"]).sorted()
+        actions.append(UIMenu(title: "Unmount", children: paths.map { path in
+            UIAction(title: path) { [weak self] _ in
+                guard let self else { return }
+                openMountScript("cd / && umount \(shellQuote(path)) && mount\n")
+            }
+        }))
         return actions
+    }
+
+    private func prepareMount(_ path: String) {
+        let quoted = shellQuote(path)
+        openMountScript("mkdir -p \(quoted) && mount -t ios . \(quoted) && mount\n")
+    }
+
+    private func askMountPath() {
+        let alert = UIAlertController(title: "Mount folder", message: "Choose a guest directory under /mnt. Review the command and tap Run to select a folder from Files.", preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = "/mnt/ios"
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Continue", style: .default) { [weak self, weak alert] _ in
+            guard let self, let path = alert?.textFields?.first?.text else { return }
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+            guard path.hasPrefix("/mnt/"), parts.count >= 3,
+                  parts.dropFirst().allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+                  !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                let invalid = UIAlertController(title: "Invalid mount path", message: "Use an absolute directory under /mnt without empty, dot or dot-dot components.", preferredStyle: .alert)
+                invalid.addAction(UIAlertAction(title: "OK", style: .default))
+                DispatchQueue.main.async { self.present(invalid, animated: true) }
+                return
+            }
+            DispatchQueue.main.async { self.prepareMount(path) }
+        })
+        present(alert, animated: true)
+    }
+
+    private func openMountScript(_ command: String) {
+        // Mount commands use a separate editor and guest job. Never type
+        // into the foreground shell, which may be running another program.
+        mountEditor.prepareCommand(command)
+        present(UINavigationController(rootViewController: mountEditor), animated: true)
+    }
+
+    private func showLocationStatus() {
+        let readers = NTLocationReaderCount()
+        let message = "\(readers) open /dev/location reader(s).\n\nYour shell startup configuration is unchanged. To start a reader manually, run cat /dev/location. iOS permission and background execution are controlled by the system."
+        let alert = UIAlertController(title: "Background location", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "iOS Settings", style: .default) { _ in
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Done", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func exportTerminalLog() {
+        guard let url = selected?.logURL, FileManager.default.fileExists(atPath: url.path) else {
+            let alert = UIAlertController(title: "No log available", message: "The selected terminal has not created a log yet.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            present(alert, animated: true)
+            return
+        }
+        present(UIDocumentPickerViewController(forExporting: [url], asCopy: true), animated: true)
     }
 
     private func toggleSymbol(_ symbol: String) {
@@ -625,8 +725,8 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         terminal.smartInsertDeleteType = .no
         terminal.keyboardAppearance = .dark
         let accessory = TerminalKeys(terminal: terminal, symbols: selectedSymbols)
-        accessory.sessionActions = { [weak self] in self?.shellActions() ?? [] }
-        accessory.settingsActions = { [weak self] in self?.moreActions() ?? [] }
+        accessory.extensionActions = { [weak self] in self?.moreActions() ?? [] }
+        accessory.settingsActions = { [weak self] in self?.appearanceActions() ?? [] }
         terminal.inputAccessoryView = accessory
         terminal.onFontChange = { [weak self] in self?.setFontSize($0) }
         terminal.installZoom()
@@ -669,6 +769,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
                 refreshStatus()
             }
         }
+        tab.logURL = tab.session?.logURL
         refreshStatus()
     }
 
@@ -722,6 +823,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         if selected === tab {
             select(tabs.last)
             if tabs.isEmpty { openTerminal() }
+            else { selected?.view.becomeFirstResponder() }
         } else {
             refreshSessionMenu()
         }
@@ -848,6 +950,16 @@ private final class LocalScriptViewController: UIViewController, UIDocumentPicke
             pane.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -6),
             editor.heightAnchor.constraint(equalTo: output.heightAnchor, multiplier: 1.4),
         ])
+    }
+
+    func prepareCommand(_ command: String) {
+        loadViewIfNeeded()
+        guard !running else {
+            status.text = "A mount operation is still running. Cancel or finish it first."
+            return
+        }
+        editor.text = command
+        status.text = "Review the mount command, then tap Run. No command has been executed."
     }
 
     override func viewWillAppear(_ animated: Bool) {
