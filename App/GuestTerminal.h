@@ -25,6 +25,8 @@ typedef void (^NTTerminalExit)(int status, NSString * _Nullable error);
 // Clipboard access is initiated by foreground UIKit actions.
 void NTImportClipboardText(NSString * _Nullable text);
 void NTCopyClipboardText(NSString *text);
+BOOL NTAutoLocationEnabled(void);
+void NTSetAutoLocationEnabled(BOOL enabled);
 
 @interface NTTerminalEngine : NSObject
 // A nil rootDirectory gives isolated engine probes a fresh temporary root.

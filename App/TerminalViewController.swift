@@ -498,14 +498,15 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
                 guard let self else { return }
                 present(UINavigationController(rootViewController: scriptEditor), animated: true)
             },
-            UIAction(title: "Background location (/dev/location)", image: UIImage(systemName: "location")) { [weak self] _ in
-                guard let self else { return }
-                let alert = UIAlertController(
-                    title: "Background location",
-                    message: "Run cat /dev/location to request location access and stream coordinates. While it stays open, iOS may allow background execution. Stop the command with Ctrl+C to stop updates. Location permission is controlled in iOS Settings; background execution is not guaranteed.",
+            UIAction(title: "Automatic background location", image: UIImage(systemName: "location"),
+                     state: NTAutoLocationEnabled() ? .on : .off) { [weak self] _ in
+                let enabled = !NTAutoLocationEnabled()
+                NTSetAutoLocationEnabled(enabled)
+                let alert = UIAlertController(title: "Background location",
+                    message: enabled ? "Automatic location is enabled. Allow location in iOS Settings. Background execution is not guaranteed." : "Automatic location is disabled. Close any /dev/location readers to stop all updates.",
                     preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
-                self.present(alert, animated: true)
+                self?.present(alert, animated: true)
             },
             UIAction(title: "Read clipboard into guest") { _ in
                 NTImportClipboardText(UIPasteboard.general.string)
