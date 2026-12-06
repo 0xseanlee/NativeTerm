@@ -22,14 +22,6 @@ jobs:
           xcodebuild -version
           python3 --version
           uname -m
-      - name: Build simulator
-        run: bash scripts/poc.sh simulator
-      - name: Smoke test
-        run: |
-          export SIMULATOR_ID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in d.items() if k.endswith("iOS-27-0") for x in v if x["name"]=="iPhone 17"))')"
-          xcrun simctl boot "$SIMULATOR_ID"
-          xcrun simctl bootstatus "$SIMULATOR_ID" -b
-          bash scripts/poc.sh smoke
       - name: Build unsigned IPA
         run: |
           bash scripts/poc.sh device
@@ -46,9 +38,35 @@ jobs:
           name: build-logs
           path: docs/logs/
           if-no-files-found: ignore
+  smoke:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      NATIVETERM_SMOKE_LIMIT: '360'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build simulator
+        run: bash scripts/poc.sh simulator
+      - name: Smoke test
+        timeout-minutes: 10
+        run: |
+          export SIMULATOR_ID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in d.items() if k.endswith("iOS-27-0") for x in v if x["name"]=="iPhone 17"))')"
+          xcrun simctl boot "$SIMULATOR_ID"
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+          bash scripts/poc.sh smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-logs
+          path: docs/logs/
+          if-no-files-found: ignore
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
