@@ -14,7 +14,7 @@ build() {
 }
 
 run_probe() (
-    local mode="$1" device="${SIMULATOR_ID:-booted}" limit=50
+    local mode="$1" device="${SIMULATOR_ID:-booted}" limit="${NATIVETERM_SMOKE_LIMIT:-50}"
     local app="$derived/Build/Products/Release-iphonesimulator/NativeTerm.app"
     local container result evidence attempt
     local launch=(--smoke)
