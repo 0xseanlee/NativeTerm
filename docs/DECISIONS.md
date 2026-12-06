@@ -18,3 +18,6 @@
 | D14 以附帶 top 提供可核對的記憶體欄位 | 普通模式採 Alpine BusyBox top 的單次採樣。進階模式從 smaps 讀取客體區段，RSS 只在區段統計完整時顯示，SHR、DIRTY、PSS 顯示 N/A。獨立唯讀工具位於 PATH 之前，Alpine 套件與資料庫保留原路徑。曾嘗試 BusyBox C 修補，其靜態與動態 ARM64 產物均在本地 guest 執行得到 SIGSEGV，因此改用現有 BusyBox 工具。 |
 | D15 以檔案執行大型腳本，獨立保存 stdout 和 stderr | 編輯器將經確認的 UTF-8 位元組寫入客體 `/tmp`，在獨立客體 SID 內用 `/bin/sh` 讀取檔案，避免互動 PTY 的 canonical 輸入限制。兩個輸出 fd 接到 App 沙盒內各自的檔案，預覽最多讀 32 KiB。互動 Shell 仍使用客體 PTY。著重可重現執行、輸出分流與取消。 |
 | D16 以系統控制項接收外部文字與檔案 | 腳本貼上由原生 `UIPasteControl` 取得使用者選擇的文字。`/dev/clipboard` 在前景只讀使用者明確提供的快照，客體 UTF-8 寫入由主執行緒更新系統剪貼簿。Files 選擇器匯入與匯出副本，讀取時使用 security scope 與 file coordinator。 |
+
+
+| D17 背景定位採按需開啟的客體裝置 | `/dev/location` 只在有明確唯讀 fd 時啟動 CLLocationManager，最後一個 fd 關閉即停止。使用 iOS 背景定位模式及 Always/When-In-Use 權限，由系統顯示定位指示。座標只送到客體讀取端，不自動上傳。背景執行能否持續取決於 iOS，不能視作永久保活方案。 |

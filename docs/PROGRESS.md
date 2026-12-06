@@ -1,5 +1,10 @@
 # 開發進度
 
+## 2026-12-06 · /dev/location 背景定位裝置（原始碼待實機驗證）
+
+加入 CoreLocation-backed guest character device `/dev/location`（major 240, minor 1）。只有客體明確開啟唯讀裝置時才請求定位權限並啟動 CLLocationManager；最後一個 fd 關閉時停止更新。每次取得新定位才回傳一行 `+latitude,+longitude`，讀取會等待下一次更新，客體不會自動將座標寫入日誌。App 選單提供操作與停止指示。Info.plist 宣告 Always/When-In-Use 用途與 location 背景模式，連結 CoreLocation。此修改不保證永久背景執行，iOS 可暫停或終止 App。尚未在 Xcode 與實機驗證；需檢查定位提示、拒絕授權時返回、Ctrl+C 停止及 Safari 跨 App localhost 傳輸。
+
+
 ## 2026-12-06 · 四鍵快捷列發布
 
 快捷列前四鍵為 Tab、Ctrl、Esc、方向鍵，方向鍵支援選單與滑動。模擬器已核對四鍵順序、Ctrl 修飾、Tab、Esc、選單向上和手勢向右的實際 PTY 位元組。完整快捷鍵回歸另跑，實機未測。arm64 iOS 未簽建置通過，原下載連結已更新並以匿名下載核對 SHA-256 `3cc4e98bc09efe537c8972fda4113c4f18077ee77d676a4d3f015cb74b9c8076`，同時保留前版與各自源碼。[鍵入驗收](logs/four-keys.YPfzSc/run.log) · [最新版回歸](logs/four-keys.ZSmcGn/run.log) · [裝置建置](logs/four-keys-device.dtg1Ge/run.log)

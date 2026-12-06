@@ -2,8 +2,10 @@
 #import "ProbeEngine.h"
 #import "GuestTerminal.h"
 #import <UIKit/UIKit.h>
+#import <CoreLocation/CoreLocation.h>
 #include <stdatomic.h>
 #include "fs/dyndev.h"
+#include "util/sync.h"
 
 #include <fcntl.h>
 #include <netdb.h>
@@ -455,6 +457,186 @@ static void ConfigureClipboard(void) {
         generic_mknodat(AT_PWD, "/dev/clipboard", S_IFCHR | 0666, dev_make(DYN_DEV_MAJOR, DEV_CLIPBOARD_MINOR));
 }
 
+
+// NativeTerm /dev/location: explicit-open CoreLocation bridge.
+// Reading this device starts location updates; closing the last reader stops them.
+// No position is persisted by the host bridge.
+@interface NTLocationTracker : NSObject <CLLocationManagerDelegate> {
+@public
+    lock_t locationLock;
+    cond_t locationUpdated;
+    CLLocation *latestLocation;
+    BOOL locationDenied;
+    unsigned locationReaders;
+}
+@property (nonatomic, strong) CLLocationManager *manager;
+@property (nonatomic) BOOL requestedAlways;
+- (void)refreshTracking;
+@end
+
+@implementation NTLocationTracker
+- (instancetype)init {
+    if ((self = [super init])) {
+        lock_init(&locationLock);
+        cond_init(&locationUpdated);
+    }
+    return self;
+}
+- (void)refreshTracking {
+    // All CLLocationManager operations must run on the main thread.
+    NSAssert(NSThread.isMainThread, @"CoreLocation requires the main thread");
+    lock(&locationLock);
+    BOOL needed = locationReaders != 0;
+    unlock(&locationLock);
+    if (!needed) {
+        [self.manager stopUpdatingLocation];
+        return;
+    }
+    if (!self.manager) {
+        self.manager = [CLLocationManager new];
+        self.manager.delegate = self;
+        self.manager.desiredAccuracy = kCLLocationAccuracyHundredMeters;
+        self.manager.pausesLocationUpdatesAutomatically = NO;
+    }
+    CLAuthorizationStatus status = self.manager.authorizationStatus;
+    if (status == kCLAuthorizationStatusDenied || status == kCLAuthorizationStatusRestricted) {
+        lock(&locationLock);
+        locationDenied = YES;
+        notify(&locationUpdated);
+        unlock(&locationLock);
+        return;
+    }
+    if (status == kCLAuthorizationStatusNotDetermined) {
+        if (!self.requestedAlways) {
+            self.requestedAlways = YES;
+            [self.manager requestAlwaysAuthorization];
+        }
+        return;
+    }
+    if (status == kCLAuthorizationStatusAuthorizedWhenInUse && !self.requestedAlways) {
+        self.requestedAlways = YES;
+        [self.manager requestAlwaysAuthorization];
+    }
+    lock(&locationLock);
+    locationDenied = NO;
+    unlock(&locationLock);
+    self.manager.allowsBackgroundLocationUpdates = YES;
+    [self.manager startUpdatingLocation];
+}
+- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
+    [self refreshTracking];
+}
+- (void)locationManager:(CLLocationManager *)manager
+     didUpdateLocations:(NSArray<CLLocation *> *)locations {
+    CLLocation *value = locations.lastObject;
+    if (!value || !CLLocationCoordinate2DIsValid(value.coordinate)) return;
+    lock(&locationLock);
+    latestLocation = value;
+    notify(&locationUpdated);
+    unlock(&locationLock);
+}
+- (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
+    if (error.code != kCLErrorDenied) return;
+    lock(&locationLock);
+    locationDenied = YES;
+    notify(&locationUpdated);
+    unlock(&locationLock);
+}
+@end
+
+static NTLocationTracker *SharedLocationTracker(void) {
+    static NTLocationTracker *tracker;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (NSThread.isMainThread) {
+            tracker = [NTLocationTracker new];
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), ^{ tracker = [NTLocationTracker new]; });
+        }
+    });
+    return tracker;
+}
+
+@interface NTLocationFile : NSObject
+@property (nonatomic, strong) NTLocationTracker *tracker;
+@property (nonatomic, strong) CLLocation *previous;
+@property (nonatomic, strong) NSData *buffer;
+@property (nonatomic) NSUInteger offset;
+@end
+@implementation NTLocationFile
+@end
+
+static int OpenLocation(int major, int minor, struct fd *fd) {
+    if ((fd->flags & O_ACCMODE_) != O_RDONLY_) return _EACCES;
+    NTLocationTracker *tracker = SharedLocationTracker();
+    NTLocationFile *file = [NTLocationFile new];
+    file.tracker = tracker;
+    fd->data = (void *)CFBridgingRetain(file);
+    lock(&tracker->locationLock);
+    tracker->locationReaders++;
+    unlock(&tracker->locationLock);
+    dispatch_async(dispatch_get_main_queue(), ^{ [tracker refreshTracking]; });
+    return 0;
+}
+
+static ssize_t ReadLocation(struct fd *fd, void *bytes, size_t limit) {
+    if (!limit) return 0;
+    NTLocationFile *file = (__bridge NTLocationFile *)fd->data;
+    @synchronized (file) {
+        if (!file.buffer || file.offset == file.buffer.length) {
+            NTLocationTracker *tracker = file.tracker;
+            lock(&tracker->locationLock);
+            while (!tracker->locationDenied &&
+                   (!tracker->latestLocation || tracker->latestLocation == file.previous)) {
+                int status = wait_for(&tracker->locationUpdated, &tracker->locationLock, NULL);
+                if (status < 0) {
+                    unlock(&tracker->locationLock);
+                    return status;
+                }
+            }
+            if (tracker->locationDenied) {
+                unlock(&tracker->locationLock);
+                return _EACCES;
+            }
+            CLLocation *location = tracker->latestLocation;
+            file.previous = location;
+            unlock(&tracker->locationLock);
+            NSString *line = [NSString stringWithFormat:@"%+.6f,%+.6f\n",
+                location.coordinate.latitude, location.coordinate.longitude];
+            file.buffer = [line dataUsingEncoding:NSUTF8StringEncoding];
+            file.offset = 0;
+        }
+        NSUInteger count = MIN((NSUInteger)limit, file.buffer.length - file.offset);
+        [file.buffer getBytes:bytes range:NSMakeRange(file.offset, count)];
+        file.offset += count;
+        return (ssize_t)count;
+    }
+}
+
+static int CloseLocation(struct fd *fd) {
+    NTLocationFile *file = CFBridgingRelease(fd->data);
+    fd->data = NULL;
+    NTLocationTracker *tracker = file.tracker;
+    lock(&tracker->locationLock);
+    if (tracker->locationReaders) tracker->locationReaders--;
+    unlock(&tracker->locationLock);
+    dispatch_async(dispatch_get_main_queue(), ^{ [tracker refreshTracking]; });
+    return 0;
+}
+
+static struct dev_ops nativeLocation = {
+    .open = OpenLocation,
+    .fd.read = ReadLocation,
+    .fd.close = CloseLocation,
+};
+
+static void ConfigureLocation(void) {
+    if (dyn_dev_register(&nativeLocation, DEV_CHAR, DYN_DEV_MAJOR, DEV_LOCATION_MINOR) == 0) {
+        generic_mknodat(AT_PWD, "/dev/location", S_IFCHR | 0600,
+                       dev_make(DYN_DEV_MAJOR, DEV_LOCATION_MINOR));
+    }
+}
+
 typedef enum { GuestDNSDisabled, GuestDNSOptional, GuestDNSRequired } GuestDNSMode;
 
 static int Boot(NSURL *root, NSURL *socketPrefix, GuestDNSMode dns, ProbeReporter report) {
@@ -481,6 +663,7 @@ static int Boot(NSURL *root, NSURL *socketPrefix, GuestDNSMode dns, ProbeReporte
     }
     ConfigureBundledTools(report);
     ConfigureClipboard();
+    ConfigureLocation();
     error = create_stdio("/dev/null", MEM_MAJOR, DEV_NULL_MINOR);
     if (error < 0) {
         return error;

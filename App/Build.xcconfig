@@ -22,6 +22,6 @@ INFOPLIST_KEY_CFBundleDisplayName = NativeTerm
 INFOPLIST_KEY_UILaunchScreen_Generation = YES
 INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
 NATIVETERM_CORE = $(CONFIGURATION_BUILD_DIR)/NativeTermCore
-OTHER_LDFLAGS = "$(NATIVETERM_CORE)/meson/libish.a" "$(NATIVETERM_CORE)/meson/libish_emu.a" "$(NATIVETERM_CORE)/meson/libfakefs.a" "$(NATIVETERM_CORE)/fakefs-import.o" "$(NATIVETERM_CORE)/libarchive.a" -lsqlite3 -lz -lbz2 -liconv -lresolv -framework UIKit -framework Foundation
+OTHER_LDFLAGS = "$(NATIVETERM_CORE)/meson/libish.a" "$(NATIVETERM_CORE)/meson/libish_emu.a" "$(NATIVETERM_CORE)/meson/libfakefs.a" "$(NATIVETERM_CORE)/fakefs-import.o" "$(NATIVETERM_CORE)/libarchive.a" -lsqlite3 -lz -lbz2 -liconv -lresolv -framework UIKit -framework Foundation -framework CoreLocation
 
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
