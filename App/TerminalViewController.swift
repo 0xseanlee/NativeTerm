@@ -3,101 +3,138 @@ import SwiftTerm
 import UniformTypeIdentifiers
 import UIKit
 
+// iSH original controls, connected to the existing ARM64 terminal.
 private final class TerminalKeys: UIInputView {
     private weak var terminal: TerminalView?
     private let keys = UIStackView()
-    private let scrollView = UIScrollView()
-    private var control: UIButton?
-    private var alt: UIButton?
-
-    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 34) }
-
+    private let control = BarButton(frame: .zero)
+    private let arrow = ArrowBarButton(frame: .zero)
+    private var widths: [NSLayoutConstraint] = []
+    private var edges: [NSLayoutConstraint] = []
+    var sessionActions: (() -> [UIMenuElement])?
+    var settingsActions: (() -> [UIMenuElement])?
+    private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: phone ? 48 : 59)
+    }
     init(terminal: TerminalView, symbols: [String]) {
         self.terminal = terminal
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 34), inputViewStyle: .keyboard)
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 48), inputViewStyle: .keyboard)
         allowsSelfSizing = true
         autoresizingMask = [.flexibleWidth]
-        backgroundColor = UIColor(red: 0.075, green: 0.094, blue: 0.118, alpha: 1)
-        scrollView.accessibilityIdentifier = "terminal.keys"
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.alwaysBounceHorizontal = true
-        keys.spacing = 4
-        keys.isLayoutMarginsRelativeArrangement = true
-        keys.directionalLayoutMargins = .init(top: 3, leading: 8, bottom: 3, trailing: 8)
-        addSubview(scrollView)
-        scrollView.addSubview(keys)
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        backgroundColor = .clear
+        accessibilityIdentifier = "terminal.keys"
+        keys.axis = .horizontal
+        keys.spacing = 6
+        keys.alignment = .fill
         keys.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            keys.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            keys.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
-            keys.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            keys.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            keys.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
-        ])
-        configure(symbols: symbols)
+        addSubview(keys)
+        edges = [
+            keys.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 6),
+            keys.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -6),
+            keys.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            keys.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
+        ]
+        NSLayoutConstraint.activate(edges)
+        let tab = BarButton(frame: .zero)
+        let escape = BarButton(frame: .zero)
+        setup(tab, glyph: "⇥", size: 20, label: "Tab", id: "tab")
+        control.toggleable = true
+        setup(control, glyph: "⌃", size: 20, label: "Control", id: "control")
+        setup(escape, glyph: "⎋", size: 24, label: "Escape", id: "escape")
+        arrow.keyAppearance = .dark
+        arrow.accessibilityIdentifier = "terminal.key.arrows"
+        tab.addAction(UIAction { [weak self] _ in self?.terminal?.insertText("\t") }, for: .touchUpInside)
+        control.addAction(UIAction { [weak self] _ in
+            guard let self, let terminal = self.terminal else { return }
+            terminal.controlModifier.toggle()
+            self.refreshModifiers()
+        }, for: .touchUpInside)
+        escape.addAction(UIAction { [weak self] _ in self?.terminal?.insertText("\u{1b}") }, for: .touchUpInside)
+        arrow.addTarget(self, action: #selector(arrowChanged), for: .valueChanged)
+        for key in [tab, control, escape, arrow] as [UIView] { addFixed(key) }
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        keys.addArrangedSubview(spacer)
+        let session = UIButton(type: .system)
+        session.setImage(UIImage(systemName: "square.on.square"), for: .normal)
+        session.accessibilityLabel = "Shell sessions"
+        session.accessibilityIdentifier = "terminal.sessions"
+        session.showsMenuAsPrimaryAction = true
+        session.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.sessionActions?() ?? [])
+        }])
+        addFixed(session)
+        let settings = UIButton(type: .infoLight)
+        settings.accessibilityLabel = "Settings"
+        settings.accessibilityIdentifier = "terminal.more"
+        settings.showsMenuAsPrimaryAction = true
+        settings.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.settingsActions?() ?? [])
+        }])
+        addFixed(settings)
+        let paste = UIButton(type: .system)
+        paste.setImage(UIImage(named: "Paste")?.withRenderingMode(.alwaysTemplate), for: .normal)
+        paste.accessibilityLabel = "Paste"
+        paste.addAction(UIAction { [weak self] _ in
+            guard let terminal = self?.terminal else { return }
+            terminal.paste(self)
+        }, for: .touchUpInside)
+        addFixed(paste)
+        let hide = UIButton(type: .system)
+        if phone {
+            hide.setImage(UIImage(systemName: "keyboard.chevron.compact.down") ?? UIImage(named: "Hide Keyboard"), for: .normal)
+            hide.accessibilityLabel = "Hide Keyboard"
+            hide.accessibilityIdentifier = "terminal.keyboard"
+            hide.addAction(UIAction { [weak self] _ in self?.terminal?.resignFirstResponder() }, for: .touchUpInside)
+            addFixed(hide)
+        }
+        for button in [session, settings, paste, hide] { button.tintColor = .white }
         for notification in [Notification.Name.terminalViewControlModifierReset, .terminalViewMetaModifierReset] {
             NotificationCenter.default.addObserver(self, selector: #selector(refreshModifiers),
                                                    name: notification, object: terminal)
         }
-    }
-
-    required init?(coder: NSCoder) { fatalError("Use init(terminal:symbols:)") }
-
-    func configure(symbols: [String]) {
-        for key in keys.arrangedSubviews {
-            keys.removeArrangedSubview(key)
-            key.removeFromSuperview()
-        }
-        add("TAB", id: "tab", label: "Tab", icon: "arrow.right.to.line") { $0.send([0x09]) }
-        control = add("CTRL", id: "control", label: "Control", icon: "control") { $0.controlModifier.toggle() }
-        add("ESC", id: "escape", label: "Escape", icon: "escape") { $0.send([0x1b]) }
-
-        let arrowPad = add("Arrows", id: "arrows", label: "Arrow keys", icon: "arrow.up.and.down.and.arrow.left.and.right")
-        arrowPad.accessibilityHint = "Swipe on this key or tap to choose a direction"
-        let directions: [(UISwipeGestureRecognizer.Direction, String, String, String)] = [
-            (.up, "↑", "Up", "A"), (.down, "↓", "Down", "B"),
-            (.left, "←", "Left", "D"), (.right, "→", "Right", "C"),
-        ]
-        arrowPad.menu = UIMenu(children: directions.map { _, _, label, suffix in
-            UIAction(title: "Move " + label.lowercased()) { [weak self] _ in self?.sendArrow(suffix) }
-        })
-        arrowPad.showsMenuAsPrimaryAction = true
-        for (direction, _, _, _) in directions {
-            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swipeArrow(_:)))
-            swipe.direction = direction
-            arrowPad.addGestureRecognizer(swipe)
-            scrollView.panGestureRecognizer.require(toFail: swipe)
-        }
-
-        alt = add("ALT", id: "alt", label: "Alt") { $0.metaModifier.toggle() }
-        for (_, glyph, label, suffix) in directions {
-            add(glyph, id: label.lowercased(), label: label + " arrow") { [weak self] _ in
-                self?.sendArrow(suffix)
-            }
-        }
-        for symbol in symbols {
-            add(symbol, id: "symbol.\(symbol)", label: symbol) { $0.insertText(symbol) }
-        }
         refreshModifiers()
     }
-
-    @objc private func swipeArrow(_ gesture: UISwipeGestureRecognizer) {
-        switch gesture.direction {
-        case .up: sendArrow("A")
-        case .down: sendArrow("B")
-        case .right: sendArrow("C")
-        case .left: sendArrow("D")
-        default: break
-        }
+    required init?(coder: NSCoder) { fatalError("Use init(terminal:symbols:)") }
+    private func setup(_ button: BarButton, glyph: String, size: CGFloat, label: String, id: String) {
+        button.setTitle(glyph, for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: size)
+        button.accessibilityLabel = label
+        button.accessibilityIdentifier = "terminal.key.\(id)"
+        button.awakeFromNib()
+        button.keyAppearance = .dark
     }
-
-    private func sendArrow(_ suffix: String) {
+    private func addFixed(_ view: UIView) {
+        keys.addArrangedSubview(view)
+        let width = view.widthAnchor.constraint(equalToConstant: 32)
+        width.priority = .defaultHigh
+        width.isActive = true
+        widths.append(width)
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let wide = bounds.width >= 450
+        let horizontal: CGFloat = phone ? 6 : wide ? 15 : 10
+        let vertical: CGFloat = phone ? 6 : 8
+        let width: CGFloat = phone ? 32 : wide ? 43 : 36
+        edges[0].constant = horizontal
+        edges[1].constant = -horizontal
+        edges[2].constant = vertical
+        edges[3].constant = -vertical
+        for constraint in widths { constraint.constant = width }
+    }
+    func configure(symbols: [String]) {}
+    @objc private func arrowChanged() {
         guard let terminal else { return }
+        let suffix: String
+        switch arrow.direction.rawValue {
+        case 1: suffix = "A"
+        case 2: suffix = "B"
+        case 3: suffix = "D"
+        case 4: suffix = "C"
+        default: return
+        }
         let modifier = 1 + (terminal.metaModifier ? 2 : 0) + (terminal.controlModifier ? 4 : 0)
         let prefix = modifier > 1 ? "[1;\(modifier)" : (terminal.getTerminal().applicationCursor ? "O" : "[")
         terminal.send([0x1b] + Array((prefix + suffix).utf8))
@@ -105,43 +142,8 @@ private final class TerminalKeys: UIInputView {
         terminal.metaModifier = false
         refreshModifiers()
     }
-
-    @discardableResult
-    private func add(_ title: String, id: String, label: String, icon: String? = nil,
-                     action: ((TerminalView) -> Void)? = nil) -> UIButton {
-        let key = UIButton(type: .system)
-        var style = UIButton.Configuration.filled()
-        var keyTitle = AttributedString(title)
-        keyTitle.font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
-        if let icon, let image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)) {
-            style.image = image
-        } else {
-            style.attributedTitle = keyTitle
-        }
-        style.cornerStyle = .medium
-        style.contentInsets = .init(top: 0, leading: 4, bottom: 0, trailing: 4)
-        key.configuration = style
-        key.accessibilityIdentifier = "terminal.key.\(id)"
-        key.accessibilityLabel = label
-        key.configurationUpdateHandler = { button in
-            button.configuration?.baseBackgroundColor = button.isSelected ? UIColor(red: 0.55, green: 0.84, blue: 0.98, alpha: 1) : UIColor(red: 0.16, green: 0.20, blue: 0.25, alpha: 1)
-            button.configuration?.baseForegroundColor = button.isSelected ? .black : UIColor(white: 0.94, alpha: 1)
-        }
-        if let action {
-            key.addAction(UIAction { [weak self] _ in
-                guard let self, let terminal = self.terminal else { return }
-                action(terminal)
-                self.refreshModifiers()
-            }, for: .touchUpInside)
-        }
-        key.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
-        keys.addArrangedSubview(key)
-        return key
-    }
-
     @objc private func refreshModifiers() {
-        control?.isSelected = terminal?.controlModifier == true
-        alt?.isSelected = terminal?.metaModifier == true
+        control.isSelected = terminal?.controlModifier == true
     }
 }
 
@@ -214,7 +216,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
 
     private let terminalBackground = UIColor.black
     private let chromeBackground = UIColor(red: 0.078, green: 0.094, blue: 0.115, alpha: 1)
-    private let accent = UIColor(red: 0.47, green: 0.87, blue: 0.75, alpha: 1)
+    private let accent = UIColor.white
     private lazy var engine: NTTerminalEngine = {
         let files = FileManager.default
         let documents = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -279,6 +281,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
     }()
     private let searchButton = UIButton(type: .system)
     private var footerHeight: NSLayoutConstraint!
+    private var headerHeight: NSLayoutConstraint!
     private var compactToolbar = false
     private var tabs: [Tab] = []
     private var selected: Tab?
@@ -332,7 +335,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         header.isLayoutMarginsRelativeArrangement = true
         header.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 5, bottom: 0, trailing: 8)
 
-        statusLabel.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        statusLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         statusLabel.textColor = UIColor(white: 0.71, alpha: 1)
         statusLabel.accessibilityIdentifier = "terminal.status"
         statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -366,13 +369,16 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         }
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: safe.topAnchor),
-            header.heightAnchor.constraint(equalToConstant: 40),
             viewport.topAnchor.constraint(equalTo: header.bottomAnchor),
             viewport.bottomAnchor.constraint(equalTo: footer.topAnchor),
             footer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
-        footerHeight = footer.heightAnchor.constraint(equalToConstant: 40)
+        headerHeight = header.heightAnchor.constraint(equalToConstant: 0)
+        headerHeight.isActive = true
+        footerHeight = footer.heightAnchor.constraint(equalToConstant: 0)
         footerHeight.isActive = true
+        header.isHidden = true
+        footer.isHidden = true
         configureSearchBar()
         refreshSessionMenu()
         refreshStatus()
@@ -405,7 +411,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
 
     private func configure(_ button: UIButton, image: String, title: String, id: String, action: Selector?) {
         var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(systemName: image, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+        configuration.image = UIImage(systemName: image, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))
         configuration.baseForegroundColor = UIColor(red: 0.75, green: 0.83, blue: 0.90, alpha: 1)
         configuration.contentInsets = .init(top: 5, leading: 7, bottom: 5, trailing: 7)
         button.configuration = configuration
@@ -463,16 +469,23 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
     }
 
     private func updateFooter() {
-        let minimized = compactToolbar || controlsCollapsed
-        let container = minimized ? header : footer
-        if terminalControls.superview !== container {
-            (terminalControls.superview as? UIStackView)?.removeArrangedSubview(terminalControls)
-            terminalControls.removeFromSuperview()
-            container.addArrangedSubview(terminalControls)
+        header.isHidden = true
+        headerHeight.constant = searchBar.isHidden ? 0 : 40
+        footer.isHidden = true
+        footerHeight.constant = 0
+    }
+
+    private func shellActions() -> [UIMenuElement] {
+        var actions: [UIMenuElement] = [
+            UIAction(title: "New shell", image: UIImage(systemName: "plus")) { [weak self] _ in self?.openTerminal() }
+        ]
+        actions += tabs.map { tab in
+            UIAction(title: tab.title, state: tab === selected ? .on : .off) { [weak self, weak tab] _ in
+                if let tab { self?.select(tab) }
+            }
         }
-        let hidden = minimized || !searchBar.isHidden
-        footer.isHidden = hidden
-        footerHeight.constant = hidden ? 0 : 40
+        actions.append(UIAction(title: "Close shell", attributes: .destructive) { [weak self] _ in self?.closeTerminal() })
+        return actions
     }
 
     private func moreActions() -> [UIMenuElement] {
@@ -519,17 +532,8 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
                 self?.selected?.view.scroll(toPosition: 1)
             },
             UIMenu(title: "Text size", children: fontItems),
-            UIMenu(title: "Shortcut symbols", children: symbols),
+
         ]
-        if !compactToolbar {
-            actions.append(UIAction(title: controlsCollapsed ? "Show bottom toolbar" : "Hide bottom toolbar") {
-                [weak self] _ in
-                guard let self else { return }
-                controlsCollapsed.toggle()
-                updateFooter()
-                refreshStatus()
-            })
-        }
         actions.append(UIAction(title: "Close session", image: UIImage(systemName: "xmark"),
                                 attributes: active && selected?.closing == false ? .destructive : .disabled) {
             [weak self] _ in self?.closeTerminal()
@@ -558,7 +562,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         let position = terminal.scrollPosition
         fontSize = size
         UserDefaults.standard.set(Double(size), forKey: "TerminalFontSize")
-        terminal.font = .monospacedSystemFont(ofSize: size, weight: .medium)
+        terminal.font = .monospacedSystemFont(ofSize: size, weight: .regular)
         if wasReadingHistory { terminal.scroll(toPosition: position) }
     }
 
@@ -576,8 +580,9 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         searchField.resignFirstResponder()
         selected?.view.clearSearch()
         searchBar.isHidden = true
-        header.isHidden = false
+        header.isHidden = true
         updateFooter()
+        selected?.view.becomeFirstResponder()
         refreshSelection()
     }
 
@@ -611,17 +616,21 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
     }
 
     @objc private func openTerminal() {
-        let terminal = GuestTerminalView(frame: viewport.bounds, font: .monospacedSystemFont(ofSize: fontSize, weight: .medium))
+        let terminal = GuestTerminalView(frame: viewport.bounds, font: .monospacedSystemFont(ofSize: fontSize, weight: .regular))
         terminal.autocapitalizationType = .none
         terminal.autocorrectionType = .no
         terminal.spellCheckingType = .no
         terminal.smartQuotesType = .no
         terminal.smartDashesType = .no
         terminal.smartInsertDeleteType = .no
-        terminal.inputAccessoryView = TerminalKeys(terminal: terminal, symbols: selectedSymbols)
+        terminal.keyboardAppearance = .dark
+        let accessory = TerminalKeys(terminal: terminal, symbols: selectedSymbols)
+        accessory.sessionActions = { [weak self] in self?.shellActions() ?? [] }
+        accessory.settingsActions = { [weak self] in self?.moreActions() ?? [] }
+        terminal.inputAccessoryView = accessory
         terminal.onFontChange = { [weak self] in self?.setFontSize($0) }
         terminal.installZoom()
-        terminal.nativeForegroundColor = UIColor(white: 0.92, alpha: 1)
+        terminal.nativeForegroundColor = .white
         terminal.nativeBackgroundColor = terminalBackground
         terminal.caretColor = accent
         terminal.selectedTextBackgroundColor = UIColor(red: 0.17, green: 0.38, blue: 0.38, alpha: 1)
@@ -636,6 +645,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         nextNumber += 1
         tabs.append(tab)
         select(tab)
+        terminal.becomeFirstResponder()
         view.layoutIfNeeded()
         let geometry = terminal.getTerminal()
         tab.session = engine.open(rows: UInt(max(1, geometry.rows)), columns: UInt(max(1, geometry.cols))) {
@@ -670,12 +680,13 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
             terminal.translatesAutoresizingMaskIntoConstraints = false
             viewport.addSubview(terminal)
             NSLayoutConstraint.activate([
-                terminal.topAnchor.constraint(equalTo: viewport.topAnchor, constant: 4),
+                terminal.topAnchor.constraint(equalTo: viewport.topAnchor),
                 terminal.bottomAnchor.constraint(equalTo: viewport.bottomAnchor),
-                terminal.leadingAnchor.constraint(equalTo: viewport.leadingAnchor, constant: 5),
-                terminal.trailingAnchor.constraint(equalTo: viewport.trailingAnchor, constant: -5),
+                terminal.leadingAnchor.constraint(equalTo: viewport.leadingAnchor),
+                terminal.trailingAnchor.constraint(equalTo: viewport.trailingAnchor),
             ])
-            if previous?.isFirstResponder == true, tab?.session != nil {
+            if previous?.isFirstResponder == true {
+                _ = previous?.resignFirstResponder()
                 _ = terminal.becomeFirstResponder()
             }
         }
@@ -710,6 +721,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         tabs.removeAll { $0 === tab }
         if selected === tab {
             select(tabs.last)
+            if tabs.isEmpty { openTerminal() }
         } else {
             refreshSessionMenu()
         }
@@ -858,7 +870,7 @@ private final class LocalScriptViewController: UIViewController, UIDocumentPicke
     private func button(_ title: String, _ action: Selector) -> UIButton {
         let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        button.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
         button.addTarget(self, action: action, for: .touchUpInside)
         button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         return button

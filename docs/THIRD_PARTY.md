@@ -44,3 +44,8 @@
 | `scanelf` | `1.3.9-r1` | `GPL-2.0-only` |
 | `ssl_client` | `1.37.0-r31` | `GPL-2.0-only` |
 | `zlib` | `1.3.2-r0` | `Zlib` |
+
+
+## Build 12 原版 iSH UI 元件
+
+`App/ISHUI/` 內 BarButton 與 ArrowBarButton 為 Theodore Dubois (2018) 原始碼；`App/Assets.xcassets/Paste.imageset` 與 `Hide Keyboard.imageset` 取自 [iSH 固定版本 2ff21d88b3967650aec9a5d5425142340bb43886](https://github.com/ish-app/ish/tree/2ff21d88b3967650aec9a5d5425142340bb43886/app)。保留上游檔頭、GPLv3 及適用的 LICENSE.IOS。NativeTerm 使用既有 GPL-3.0-only 授權；Swift 介面接合層為 NativeTerm 修改。

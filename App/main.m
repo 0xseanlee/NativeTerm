@@ -2,6 +2,8 @@
 #import <UIKit/UIKit.h>
 #import "ProbeEngine.h"
 #import "NativeTerm-Swift.h"
+#import "ISHUI/BarButton.m"
+#import "ISHUI/ArrowBarButton.m"
 
 @interface ProbeViewController : UIViewController
 @property (nonatomic, strong) UITextView *output;

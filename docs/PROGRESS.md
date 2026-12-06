@@ -257,3 +257,8 @@ M4 iMac、Xcode 27.0（27A266a）、iOS Simulator SDK 27.0、iPhone 18 Pro 模�
 - 以可用的開發團隊與 profile 在 iPhone 14 Pro (iOS 27.2) 安裝、啟動、回收原始 PoC 日誌。Xcode 27.2 可用時進行相同 build 與測試。
 - Phase 1 先驗證真機 guest 前景 process group、Ctrl+C、獨立輸出、PTY resize、host 空間和崩潰復原。之後再接入 SwiftTerm 並驗收完整手機工作流程。
 - 記錄功能缺口與完整階段依 [REQUIREMENTS.md](REQUIREMENTS.md) 和 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)。後續每次修改追加實測與剩餘工作。
+
+
+## Build 12 — iSH 原始工具列移植
+
+固定 iSH revision 2ff21d88b3967650aec9a5d5425142340bb43886，直接引入原版 BarButton、ArrowBarButton Objective-C 程式、Paste/Hide Keyboard 原始 PDF assets。依 Terminal.storyboard 與 resizeBar 版面移除 NativeTerm 頂底常駐工具列，沿用原版 keyboard row 順序、尺寸及箭頭拖曳連發，額外一個 shell 選擇按鈕。保留 SwiftTerm renderer、原設定選單與 scripts 入口，並非完整 iSH About storyboard 或 renderer 移植。使用 dark palette、12pt regular font。Build 11 掛載與定位程式未變。尚無真機像素及行為驗收；現有舊工具列 UI tests 需改寫。
