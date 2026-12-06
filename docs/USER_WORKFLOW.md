@@ -46,6 +46,3 @@ cat /dev/location >/dev/null &
 ```
 
 停止時以 `kill` 終止該程序，或在前景執行 `cat /dev/location` 並按 Ctrl+C。關閉最後一個 `/dev/location` 讀取端就會停止定位更新。權限可在 iOS「設定 → 隱私權與安全性 → 定位服務 → NativeTerm」變更。裝置會向讀取端提供實際座標，請勿將輸出傳送到不信任的程式。需要 iOS 授權、背景定位可用及應用未遭系統終止；**不保證永久背景執行**。實機行為仍待驗證。
-
-### 自動背景定位
-新版預設在客體啟動時請求定位並持續更新，不必執行 cat。更多選單的 Automatic background location 可關閉，設定會保存；若仍有 /dev/location 讀取端，須一併關閉。iOS 授權仍為必要條件，不保證永久執行。

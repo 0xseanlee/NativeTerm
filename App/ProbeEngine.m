@@ -486,13 +486,10 @@ static void ConfigureClipboard(void) {
     // All CLLocationManager operations must run on the main thread.
     NSAssert(NSThread.isMainThread, @"CoreLocation requires the main thread");
     lock(&locationLock);
-    BOOL needed = locationReaders != 0 || NTAutoLocationEnabled();
+    BOOL needed = locationReaders != 0;
     unlock(&locationLock);
     if (!needed) {
         [self.manager stopUpdatingLocation];
-        lock(&locationLock);
-        latestLocation = nil;
-        unlock(&locationLock);
         return;
     }
     if (!self.manager) {
@@ -551,7 +548,11 @@ static NTLocationTracker *SharedLocationTracker(void) {
     static NTLocationTracker *tracker;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        tracker = [NTLocationTracker new];
+        if (NSThread.isMainThread) {
+            tracker = [NTLocationTracker new];
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), ^{ tracker = [NTLocationTracker new]; });
+        }
     });
     return tracker;
 }
@@ -629,21 +630,7 @@ static struct dev_ops nativeLocation = {
     .fd.close = CloseLocation,
 };
 
-BOOL NTAutoLocationEnabled(void) {
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults registerDefaults:@{@"AutoBackgroundLocation": @YES}];
-    return [defaults boolForKey:@"AutoBackgroundLocation"];
-}
-
-void NTSetAutoLocationEnabled(BOOL enabled) {
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"AutoBackgroundLocation"];
-    dispatch_async(dispatch_get_main_queue(), ^{ [SharedLocationTracker() refreshTracking]; });
-}
-
 static void ConfigureLocation(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [SharedLocationTracker() refreshTracking];
-    });
     if (dyn_dev_register(&nativeLocation, DEV_CHAR, DYN_DEV_MAJOR, DEV_LOCATION_MINOR) == 0) {
         generic_mknodat(AT_PWD, "/dev/location", S_IFCHR | 0600,
                        dev_make(DYN_DEV_MAJOR, DEV_LOCATION_MINOR));

@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>NativeTerm uses location updates for optional background terminal execution and /dev/location.</string>
+    <string>Reading /dev/location provides location updates to terminal commands while the device is open.</string>
     <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-    <string>NativeTerm may continue location updates in the background for terminal tasks. Disable automatic background location in the app menu or revoke permission in Settings.</string>
+    <string>When you explicitly read /dev/location, NativeTerm may continue location updates in the background so the terminal task can run. Close the reader to stop.</string>
     <key>UIBackgroundModes</key>
     <array><string>location</string></array>
     <key>UIApplicationSceneManifest</key>
