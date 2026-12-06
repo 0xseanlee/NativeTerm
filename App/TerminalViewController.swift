@@ -1,0 +1,1035 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftTerm
+import UniformTypeIdentifiers
+import UIKit
+
+private final class TerminalKeys: UIInputView {
+    private weak var terminal: TerminalView?
+    private let keys = UIStackView()
+    private let scrollView = UIScrollView()
+    private var control: UIButton?
+    private var alt: UIButton?
+
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 34) }
+
+    init(terminal: TerminalView, symbols: [String]) {
+        self.terminal = terminal
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 34), inputViewStyle: .keyboard)
+        allowsSelfSizing = true
+        autoresizingMask = [.flexibleWidth]
+        backgroundColor = UIColor(red: 0.075, green: 0.094, blue: 0.118, alpha: 1)
+        scrollView.accessibilityIdentifier = "terminal.keys"
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.alwaysBounceHorizontal = true
+        keys.spacing = 4
+        keys.isLayoutMarginsRelativeArrangement = true
+        keys.directionalLayoutMargins = .init(top: 3, leading: 8, bottom: 3, trailing: 8)
+        addSubview(scrollView)
+        scrollView.addSubview(keys)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        keys.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            keys.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            keys.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            keys.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            keys.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            keys.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
+        ])
+        configure(symbols: symbols)
+        for notification in [Notification.Name.terminalViewControlModifierReset, .terminalViewMetaModifierReset] {
+            NotificationCenter.default.addObserver(self, selector: #selector(refreshModifiers),
+                                                   name: notification, object: terminal)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(terminal:symbols:)") }
+
+    func configure(symbols: [String]) {
+        for key in keys.arrangedSubviews {
+            keys.removeArrangedSubview(key)
+            key.removeFromSuperview()
+        }
+        add("TAB", id: "tab", label: "Tab", icon: "arrow.right.to.line") { $0.send([0x09]) }
+        control = add("CTRL", id: "control", label: "Control", icon: "control") { $0.controlModifier.toggle() }
+        add("ESC", id: "escape", label: "Escape", icon: "escape") { $0.send([0x1b]) }
+
+        let arrowPad = add("Arrows", id: "arrows", label: "Arrow keys", icon: "arrow.up.and.down.and.arrow.left.and.right")
+        arrowPad.accessibilityHint = "Swipe on this key or tap to choose a direction"
+        let directions: [(UISwipeGestureRecognizer.Direction, String, String, String)] = [
+            (.up, "↑", "Up", "A"), (.down, "↓", "Down", "B"),
+            (.left, "←", "Left", "D"), (.right, "→", "Right", "C"),
+        ]
+        arrowPad.menu = UIMenu(children: directions.map { _, _, label, suffix in
+            UIAction(title: "Move " + label.lowercased()) { [weak self] _ in self?.sendArrow(suffix) }
+        })
+        arrowPad.showsMenuAsPrimaryAction = true
+        for (direction, _, _, _) in directions {
+            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swipeArrow(_:)))
+            swipe.direction = direction
+            arrowPad.addGestureRecognizer(swipe)
+            scrollView.panGestureRecognizer.require(toFail: swipe)
+        }
+
+        alt = add("ALT", id: "alt", label: "Alt") { $0.metaModifier.toggle() }
+        for (_, glyph, label, suffix) in directions {
+            add(glyph, id: label.lowercased(), label: label + " arrow") { [weak self] _ in
+                self?.sendArrow(suffix)
+            }
+        }
+        for symbol in symbols {
+            add(symbol, id: "symbol.\(symbol)", label: symbol) { $0.insertText(symbol) }
+        }
+        refreshModifiers()
+    }
+
+    @objc private func swipeArrow(_ gesture: UISwipeGestureRecognizer) {
+        switch gesture.direction {
+        case .up: sendArrow("A")
+        case .down: sendArrow("B")
+        case .right: sendArrow("C")
+        case .left: sendArrow("D")
+        default: break
+        }
+    }
+
+    private func sendArrow(_ suffix: String) {
+        guard let terminal else { return }
+        let modifier = 1 + (terminal.metaModifier ? 2 : 0) + (terminal.controlModifier ? 4 : 0)
+        let prefix = modifier > 1 ? "[1;\(modifier)" : (terminal.getTerminal().applicationCursor ? "O" : "[")
+        terminal.send([0x1b] + Array((prefix + suffix).utf8))
+        terminal.controlModifier = false
+        terminal.metaModifier = false
+        refreshModifiers()
+    }
+
+    @discardableResult
+    private func add(_ title: String, id: String, label: String, icon: String? = nil,
+                     action: ((TerminalView) -> Void)? = nil) -> UIButton {
+        let key = UIButton(type: .system)
+        var style = UIButton.Configuration.filled()
+        var keyTitle = AttributedString(title)
+        keyTitle.font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
+        if let icon, let image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)) {
+            style.image = image
+        } else {
+            style.attributedTitle = keyTitle
+        }
+        style.cornerStyle = .medium
+        style.contentInsets = .init(top: 0, leading: 4, bottom: 0, trailing: 4)
+        key.configuration = style
+        key.accessibilityIdentifier = "terminal.key.\(id)"
+        key.accessibilityLabel = label
+        key.configurationUpdateHandler = { button in
+            button.configuration?.baseBackgroundColor = button.isSelected ? UIColor(red: 0.55, green: 0.84, blue: 0.98, alpha: 1) : UIColor(red: 0.16, green: 0.20, blue: 0.25, alpha: 1)
+            button.configuration?.baseForegroundColor = button.isSelected ? .black : UIColor(white: 0.94, alpha: 1)
+        }
+        if let action {
+            key.addAction(UIAction { [weak self] _ in
+                guard let self, let terminal = self.terminal else { return }
+                action(terminal)
+                self.refreshModifiers()
+            }, for: .touchUpInside)
+        }
+        key.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        keys.addArrangedSubview(key)
+        return key
+    }
+
+    @objc private func refreshModifiers() {
+        control?.isSelected = terminal?.controlModifier == true
+        alt?.isSelected = terminal?.metaModifier == true
+    }
+}
+
+private final class GuestTerminalView: TerminalView, UIGestureRecognizerDelegate {
+    var onFontChange: ((CGFloat) -> Void)?
+
+    func installZoom() {
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(zoomEnded))
+        pinch.delegate = self
+        addGestureRecognizer(pinch)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPinchGestureRecognizer {
+            return !getTerminal().isCurrentBufferAlternate && getTerminal().mouseMode == .off
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    @objc private func zoomEnded(_ gesture: UIPinchGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        onFontChange?(font.pointSize * gesture.scale)
+    }
+
+    var onSelectionChanged: (() -> Void)?
+
+    override func selectionChanged(source: Terminal) {
+        super.selectionChanged(source: source)
+        onSelectionChanged?()
+    }
+
+    override var accessibilityValue: String? {
+        get {
+            let terminal = getTerminal()
+            let rowHeight = caretFrame.height
+            guard terminal.cols > 0, terminal.rows > 0, rowHeight > 0 else { return nil }
+            let lastOffset = max(0, contentSize.height - CGFloat(terminal.rows) * rowHeight)
+            let firstRow = Int(min(max(contentOffset.y, 0), lastOffset) / rowHeight)
+            let lastRow = firstRow + terminal.rows - 1
+            // SwiftTerm's text ranges skip wide-character continuation cells.
+            return terminal.getText(start: Position(col: 0, row: firstRow),
+                                    end: Position(col: terminal.cols, row: lastRow))
+        }
+        set { super.accessibilityValue = newValue }
+    }
+
+    func revealSearchResult() {
+        // SwiftTerm sets the matching buffer row before UIKit's scroller snaps to the end.
+        let y = CGFloat(getTerminal().getTopVisibleRow()) * caretFrame.height
+        setContentOffset(CGPoint(x: 0, y: y), animated: false)
+    }
+}
+
+@objc(NativeTerminalViewController)
+final class NativeTerminalViewController: UIViewController, TerminalViewDelegate, UITextFieldDelegate {
+    private final class Tab {
+        let view: GuestTerminalView
+        let number: Int
+        var session: NTTerminalSession?
+        var status = "Starting Alpine…"
+        var closing = false
+
+        init(view: GuestTerminalView, number: Int) {
+            self.view = view
+            self.number = number
+        }
+
+        var title: String { "Terminal \(number)" }
+    }
+
+    private let terminalBackground = UIColor.black
+    private let chromeBackground = UIColor(red: 0.078, green: 0.094, blue: 0.115, alpha: 1)
+    private let accent = UIColor(red: 0.47, green: 0.87, blue: 0.75, alpha: 1)
+    private lazy var engine: NTTerminalEngine = {
+        let files = FileManager.default
+        let documents = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let storage = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NativeTerm", isDirectory: true)
+        #if targetEnvironment(simulator)
+        let environment = ProcessInfo.processInfo.environment
+        if let value = environment["NATIVETERM_UI_EVIDENCE_ID"],
+           let id = UUID(uuidString: value) {
+            let evidence = documents.appendingPathComponent("UITestEvidence", isDirectory: true)
+                .appendingPathComponent(id.uuidString, isDirectory: true)
+            let rootID = environment["NATIVETERM_UI_ROOT_ID"].flatMap(UUID.init(uuidString:)) ?? id
+            let root = storage.appendingPathComponent("UITests", isDirectory: true)
+                .appendingPathComponent(rootID.uuidString, isDirectory: true)
+                .appendingPathComponent("Alpine", isDirectory: true)
+            if environment["ISH_SYSTRACE"] == "1" {
+                captureGuestTrace(in: evidence)
+            }
+            return NTTerminalEngine(directory: evidence, rootDirectory: root)
+        }
+        #endif
+        return NTTerminalEngine(directory: documents.appendingPathComponent("Terminals", isDirectory: true),
+                                rootDirectory: storage.appendingPathComponent("Alpine", isDirectory: true))
+    }()
+
+    #if targetEnvironment(simulator)
+    private func captureGuestTrace(in evidence: URL) {
+        do {
+            try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
+            let trace = evidence.appendingPathComponent("guest-syscalls.log")
+            let descriptor = open(trace.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            guard descriptor >= 0 else { return }
+            _ = dup2(descriptor, STDERR_FILENO)
+            close(descriptor)
+        } catch {
+            NSLog("Could not create simulator syscall evidence: %@", error.localizedDescription)
+        }
+    }
+    #endif
+    private lazy var scriptEditor = LocalScriptViewController(engine: engine)
+    private let viewport = UIView()
+    private let header = UIStackView()
+    private let footer = UIStackView()
+    private let terminalControls = UIStackView()
+    private let searchBar = UIStackView()
+    private let searchField = UITextField()
+    private let noMatches = UILabel()
+    private let sessionMenu = UIButton(type: .system)
+    private let statusLabel = UILabel()
+    private let keyboardButton = UIButton(type: .system)
+    private let interruptButton = UIButton(type: .system)
+    private let copyButton = UIButton(type: .system)
+    private let moreButton = UIButton(type: .system)
+    private let footerActions = UIStackView()
+    private static let symbols = ["|", "/", "\\", "~", "-", "_", ":", ";", "&", ">", "<", "$"]
+    private var selectedSymbols: [String] = UserDefaults.standard.stringArray(forKey: "TerminalSymbols") ?? ["|", "/", "~", "-", "$"]
+    private var controlsCollapsed = false
+    private static let defaultFontSize: CGFloat = 12
+    private var fontSize: CGFloat = {
+        let saved = UserDefaults.standard.object(forKey: "TerminalFontSize") as? Double ?? Double(NativeTerminalViewController.defaultFontSize)
+        return CGFloat(min(24, max(10, saved)))
+    }()
+    private let searchButton = UIButton(type: .system)
+    private var footerHeight: NSLayoutConstraint!
+    private var compactToolbar = false
+    private var tabs: [Tab] = []
+    private var selected: Tab?
+    private var nextNumber = 1
+    private var openedInitialSession = false
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = terminalBackground
+        view.tintColor = accent
+        viewport.backgroundColor = terminalBackground
+        viewport.clipsToBounds = true
+
+        var menu = UIButton.Configuration.plain()
+        menu.title = "Sessions"
+        menu.image = UIImage(systemName: "chevron.down")
+        menu.imagePlacement = .trailing
+        menu.imagePadding = 5
+        menu.contentInsets = .init(top: 5, leading: 7, bottom: 5, trailing: 7)
+        menu.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var compact = attributes
+            compact.font = .systemFont(ofSize: 15, weight: .semibold)
+            return compact
+        }
+        menu.baseForegroundColor = .white
+        sessionMenu.configuration = menu
+        sessionMenu.contentHorizontalAlignment = .leading
+        sessionMenu.accessibilityIdentifier = "terminal.sessions"
+        sessionMenu.showsMenuAsPrimaryAction = true
+        sessionMenu.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        configure(searchButton, image: "magnifyingglass", title: "Search terminal", id: "terminal.search",
+                  action: #selector(openSearch))
+        configure(copyButton, image: "document.on.document", title: "Copy selection", id: "terminal.copySelection",
+                  action: #selector(copySelection))
+        let add = UIButton(type: .system)
+        configure(add, image: "plus", title: "New session", id: "terminal.new", action: #selector(openTerminal))
+        configure(moreButton, image: "ellipsis", title: "More", id: "terminal.more", action: nil)
+        moreButton.showsMenuAsPrimaryAction = true
+        moreButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.moreActions() ?? [])
+        }])
+        [sessionMenu, add, moreButton].forEach(header.addArrangedSubview)
+        [searchButton, copyButton].forEach(footerActions.addArrangedSubview)
+        header.alignment = .center
+        header.spacing = 3
+        header.backgroundColor = chromeBackground
+        header.isLayoutMarginsRelativeArrangement = true
+        header.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 5, bottom: 0, trailing: 8)
+
+        statusLabel.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        statusLabel.textColor = UIColor(white: 0.71, alpha: 1)
+        statusLabel.accessibilityIdentifier = "terminal.status"
+        statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        statusLabel.text = "No session"
+
+        configure(interruptButton, image: "control", title: "Interrupt", id: "terminal.interrupt",
+                  action: #selector(interrupt))
+        interruptButton.configuration?.title = "C"
+        configure(keyboardButton, image: "keyboard", title: "Keyboard", id: "terminal.keyboard",
+                  action: #selector(toggleKeyboard))
+        terminalControls.alignment = .center
+        terminalControls.addArrangedSubview(interruptButton)
+        terminalControls.addArrangedSubview(keyboardButton)
+        footer.addArrangedSubview(statusLabel)
+        footer.addArrangedSubview(footerActions)
+        footer.addArrangedSubview(terminalControls)
+        footer.alignment = .center
+        footer.spacing = 4
+        footer.backgroundColor = chromeBackground
+        footer.isLayoutMarginsRelativeArrangement = true
+        footer.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 8)
+
+        let safe = view.safeAreaLayoutGuide
+        for area in [header, viewport, footer] {
+            area.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(area)
+            NSLayoutConstraint.activate([
+                area.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+                area.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: safe.topAnchor),
+            header.heightAnchor.constraint(equalToConstant: 40),
+            viewport.topAnchor.constraint(equalTo: header.bottomAnchor),
+            viewport.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+        footerHeight = footer.heightAnchor.constraint(equalToConstant: 40)
+        footerHeight.isActive = true
+        configureSearchBar()
+        refreshSessionMenu()
+        refreshStatus()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let compact = traitCollection.verticalSizeClass == .compact
+        guard compact != compactToolbar else { return }
+        compactToolbar = compact
+        updateFooter()
+        refreshStatus()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !openedInitialSession else { return }
+        openedInitialSession = true
+        #if targetEnvironment(simulator)
+        if let value = ProcessInfo.processInfo.environment["NATIVETERM_PASTE_FIXTURE_ID"],
+           let id = UUID(uuidString: value),
+           let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+           let text = try? String(contentsOf: documents.appendingPathComponent("InitialWorkflowFixtures")
+                                  .appendingPathComponent(id.uuidString + ".sh"), encoding: .utf8) {
+            UIPasteboard.general.string = text
+        }
+        #endif
+        openTerminal()
+    }
+
+    private func configure(_ button: UIButton, image: String, title: String, id: String, action: Selector?) {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: image, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+        configuration.baseForegroundColor = UIColor(red: 0.75, green: 0.83, blue: 0.90, alpha: 1)
+        configuration.contentInsets = .init(top: 5, leading: 7, bottom: 5, trailing: 7)
+        button.configuration = configuration
+        button.accessibilityLabel = title
+        button.accessibilityIdentifier = id
+        let width = button.widthAnchor.constraint(greaterThanOrEqualToConstant: 40)
+        width.priority = .defaultHigh
+        width.isActive = true
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        if let action { button.addTarget(self, action: action, for: .touchUpInside) }
+    }
+
+    private func configureSearchBar() {
+        searchField.placeholder = "Find in terminal"
+        searchField.accessibilityIdentifier = "terminal.search.query"
+        searchField.borderStyle = .roundedRect
+        searchField.autocapitalizationType = .none
+        searchField.autocorrectionType = .no
+        searchField.smartQuotesType = .no
+        searchField.smartDashesType = .no
+        searchField.returnKeyType = .search
+        searchField.delegate = self
+        searchField.addTarget(self, action: #selector(searchQueryEdited), for: .editingChanged)
+
+        noMatches.text = "No matches"
+        noMatches.font = .systemFont(ofSize: 12)
+        noMatches.textColor = .secondaryLabel
+        noMatches.setContentHuggingPriority(.required, for: .horizontal)
+        noMatches.isHidden = true
+
+        let previous = UIButton(type: .system)
+        configure(previous, image: "chevron.up", title: "Previous match", id: "terminal.search.previous",
+                  action: #selector(previousSearchResult))
+        let next = UIButton(type: .system)
+        configure(next, image: "chevron.down", title: "Next match", id: "terminal.search.next",
+                  action: #selector(nextSearchResult))
+        let close = UIButton(type: .system)
+        configure(close, image: "xmark", title: "Close search", id: "terminal.search.close",
+                  action: #selector(closeSearch))
+        [searchField, noMatches, previous, next, close].forEach(searchBar.addArrangedSubview)
+        searchBar.alignment = .center
+        searchBar.backgroundColor = chromeBackground
+        searchBar.isLayoutMarginsRelativeArrangement = true
+        searchBar.directionalLayoutMargins = .init(top: 0, leading: 8, bottom: 0, trailing: 8)
+        searchBar.isHidden = true
+        searchBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(searchBar)
+        NSLayoutConstraint.activate([
+            searchBar.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            searchBar.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            searchBar.topAnchor.constraint(equalTo: header.topAnchor),
+            searchBar.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+        ])
+    }
+
+    private func updateFooter() {
+        let minimized = compactToolbar || controlsCollapsed
+        let container = minimized ? header : footer
+        if terminalControls.superview !== container {
+            (terminalControls.superview as? UIStackView)?.removeArrangedSubview(terminalControls)
+            terminalControls.removeFromSuperview()
+            container.addArrangedSubview(terminalControls)
+        }
+        let hidden = minimized || !searchBar.isHidden
+        footer.isHidden = hidden
+        footerHeight.constant = hidden ? 0 : 40
+    }
+
+    private func moreActions() -> [UIMenuElement] {
+        let active = selected != nil
+        let fontItems = [
+            UIAction(title: "Larger text", image: UIImage(systemName: "textformat.size.larger")) { [weak self] _ in
+                guard let self else { return }
+                setFontSize(fontSize + 1)
+            },
+            UIAction(title: "Smaller text", image: UIImage(systemName: "textformat.size.smaller")) { [weak self] _ in
+                guard let self else { return }
+                setFontSize(fontSize - 1)
+            },
+            UIAction(title: "Reset text size") { [weak self] _ in self?.setFontSize(Self.defaultFontSize) },
+        ]
+        let symbols = Self.symbols.map { symbol in
+            UIAction(title: symbol, state: selectedSymbols.contains(symbol) ? .on : .off) { [weak self] _ in
+                self?.toggleSymbol(symbol)
+            }
+        }
+        var actions: [UIMenuElement] = [
+            UIAction(title: "Scripts & output", image: UIImage(systemName: "doc.text")) { [weak self] _ in
+                guard let self else { return }
+                present(UINavigationController(rootViewController: scriptEditor), animated: true)
+            },
+            UIAction(title: "Read clipboard into guest") { _ in
+                NTImportClipboardText(UIPasteboard.general.string)
+            },
+            UIAction(title: "Search terminal", image: UIImage(systemName: "magnifyingglass"),
+                     attributes: active ? [] : .disabled) { [weak self] _ in self?.openSearch() },
+            UIAction(title: "Copy selection", attributes: selected?.view.selectionActive == true ? [] : .disabled) {
+                [weak self] _ in self?.copySelection()
+            },
+            UIAction(title: "Follow output", attributes: active ? [] : .disabled) { [weak self] _ in
+                self?.selected?.view.scroll(toPosition: 1)
+            },
+            UIMenu(title: "Text size", children: fontItems),
+            UIMenu(title: "Shortcut symbols", children: symbols),
+        ]
+        if !compactToolbar {
+            actions.append(UIAction(title: controlsCollapsed ? "Show bottom toolbar" : "Hide bottom toolbar") {
+                [weak self] _ in
+                guard let self else { return }
+                controlsCollapsed.toggle()
+                updateFooter()
+                refreshStatus()
+            })
+        }
+        actions.append(UIAction(title: "Close session", image: UIImage(systemName: "xmark"),
+                                attributes: active && selected?.closing == false ? .destructive : .disabled) {
+            [weak self] _ in self?.closeTerminal()
+        })
+        return actions
+    }
+
+    private func toggleSymbol(_ symbol: String) {
+        if selectedSymbols.contains(symbol) {
+            selectedSymbols.removeAll { $0 == symbol }
+        } else {
+            selectedSymbols = Self.symbols.filter { $0 == symbol || selectedSymbols.contains($0) }
+        }
+        UserDefaults.standard.set(selectedSymbols, forKey: "TerminalSymbols")
+        for tab in tabs {
+            (tab.view.inputAccessoryView as? TerminalKeys)?.configure(symbols: selectedSymbols)
+        }
+    }
+
+    private func setFontSize(_ size: CGFloat) {
+        let size = min(24, max(10, size.rounded()))
+        guard let terminal = selected?.view, terminal.font.pointSize != size,
+              !terminal.getTerminal().isCurrentBufferAlternate,
+              terminal.getTerminal().mouseMode == .off else { return }
+        let wasReadingHistory = terminal.canScroll && terminal.scrollPosition < 0.99
+        let position = terminal.scrollPosition
+        fontSize = size
+        UserDefaults.standard.set(Double(size), forKey: "TerminalFontSize")
+        terminal.font = .monospacedSystemFont(ofSize: size, weight: .medium)
+        if wasReadingHistory { terminal.scroll(toPosition: position) }
+    }
+
+    @objc private func openSearch() {
+        guard selected != nil else { return }
+        header.isHidden = true
+        searchBar.isHidden = false
+        updateFooter()
+        searchField.text = nil
+        searchQueryEdited()
+        searchField.becomeFirstResponder()
+    }
+
+    @objc private func closeSearch() {
+        searchField.resignFirstResponder()
+        selected?.view.clearSearch()
+        searchBar.isHidden = true
+        header.isHidden = false
+        updateFooter()
+        refreshSelection()
+    }
+
+    @objc private func searchQueryEdited() {
+        noMatches.isHidden = true
+        selected?.view.clearSearch()
+    }
+
+    @objc private func previousSearchResult() { find(forward: false) }
+    @objc private func nextSearchResult() { find(forward: true) }
+
+    private func find(forward: Bool) {
+        guard let query = searchField.text, !query.isEmpty, let terminal = selected?.view else { return }
+        let found = forward ? terminal.findNext(query) : terminal.findPrevious(query)
+        noMatches.isHidden = found
+        if found { terminal.revealSearchResult() }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        nextSearchResult()
+        return false
+    }
+
+    @objc private func copySelection() {
+        guard let terminal = selected?.view, terminal.selectionActive else { return }
+        terminal.copy(self)
+    }
+
+    private func refreshSelection() {
+        copyButton.isHidden = selected?.view.selectionActive != true
+    }
+
+    @objc private func openTerminal() {
+        let terminal = GuestTerminalView(frame: viewport.bounds, font: .monospacedSystemFont(ofSize: fontSize, weight: .medium))
+        terminal.autocapitalizationType = .none
+        terminal.autocorrectionType = .no
+        terminal.spellCheckingType = .no
+        terminal.smartQuotesType = .no
+        terminal.smartDashesType = .no
+        terminal.smartInsertDeleteType = .no
+        terminal.inputAccessoryView = TerminalKeys(terminal: terminal, symbols: selectedSymbols)
+        terminal.onFontChange = { [weak self] in self?.setFontSize($0) }
+        terminal.installZoom()
+        terminal.nativeForegroundColor = UIColor(white: 0.92, alpha: 1)
+        terminal.nativeBackgroundColor = terminalBackground
+        terminal.caretColor = accent
+        terminal.selectedTextBackgroundColor = UIColor(red: 0.17, green: 0.38, blue: 0.38, alpha: 1)
+        terminal.selectionHandleColor = accent
+        terminal.getTerminal().setCursorStyle(.steadyBlock)
+        terminal.terminalDelegate = self
+        terminal.accessibilityLabel = "Terminal output"
+        terminal.accessibilityIdentifier = "terminal.viewport"
+        terminal.isAccessibilityElement = true
+        terminal.onSelectionChanged = { [weak self] in self?.refreshSelection() }
+        let tab = Tab(view: terminal, number: nextNumber)
+        nextNumber += 1
+        tabs.append(tab)
+        select(tab)
+        view.layoutIfNeeded()
+        let geometry = terminal.getTerminal()
+        tab.session = engine.open(rows: UInt(max(1, geometry.rows)), columns: UInt(max(1, geometry.cols))) {
+            [weak self, weak tab] bytes, skipped in
+            guard let self, let tab else { return }
+            let previousStatus = tab.status
+            if !bytes.isEmpty {
+                tab.view.feed(byteArray: Array(bytes)[...])
+                if tab.status == "Starting Alpine…" { tab.status = "Local Linux" }
+            }
+            if skipped > 0 { tab.status = "Preview limited · log saved" }
+            if selected === tab, tab.status != previousStatus { refreshStatus() }
+        } completion: { [weak self, weak tab] status, error in
+            guard let self, let tab else { return }
+            tab.session = nil
+            if tab.closing && error == nil {
+                remove(tab)
+            } else {
+                tab.closing = false
+                tab.status = error ?? "Exited \(status)"
+                refreshStatus()
+            }
+        }
+        refreshStatus()
+    }
+
+    private func select(_ tab: Tab?) {
+        guard selected !== tab else { return }
+        let previous = selected?.view
+        selected = tab
+        if let terminal = tab?.view {
+            terminal.translatesAutoresizingMaskIntoConstraints = false
+            viewport.addSubview(terminal)
+            NSLayoutConstraint.activate([
+                terminal.topAnchor.constraint(equalTo: viewport.topAnchor, constant: 4),
+                terminal.bottomAnchor.constraint(equalTo: viewport.bottomAnchor),
+                terminal.leadingAnchor.constraint(equalTo: viewport.leadingAnchor, constant: 5),
+                terminal.trailingAnchor.constraint(equalTo: viewport.trailingAnchor, constant: -5),
+            ])
+            if previous?.isFirstResponder == true, tab?.session != nil {
+                _ = terminal.becomeFirstResponder()
+            }
+        }
+        if previous?.isFirstResponder == true { _ = previous?.resignFirstResponder() }
+        previous?.removeFromSuperview()
+        refreshSessionMenu()
+        refreshStatus()
+    }
+
+    private func refreshSessionMenu() {
+        sessionMenu.configuration?.title = selected?.title ?? "Sessions"
+        sessionMenu.menu = UIMenu(children: tabs.map { tab in
+            UIAction(title: tab.title, state: tab === selected ? .on : .off) { [weak self, weak tab] _ in
+                if let tab { self?.select(tab) }
+            }
+        })
+        sessionMenu.isEnabled = !tabs.isEmpty
+    }
+
+    private func refreshStatus() {
+        statusLabel.text = selected?.status ?? "No session"
+        let interactive = selected?.session != nil && selected?.closing == false
+        interruptButton.isEnabled = interactive
+        keyboardButton.isEnabled = interactive
+        sessionMenu.accessibilityHint = footer.isHidden ? selected?.status : nil
+        searchButton.isEnabled = selected != nil
+        refreshSelection()
+    }
+
+    private func remove(_ tab: Tab) {
+        tab.view.updateUiClosed()
+        tabs.removeAll { $0 === tab }
+        if selected === tab {
+            select(tabs.last)
+        } else {
+            refreshSessionMenu()
+        }
+    }
+
+    @objc private func closeTerminal() {
+        guard let tab = selected else { return }
+        if let session = tab.session {
+            tab.closing = true
+            tab.status = "Closing…"
+            tab.view.resignFirstResponder()
+            session.close()
+            refreshStatus()
+        } else {
+            remove(tab)
+        }
+    }
+
+    @objc private func toggleKeyboard() {
+        guard let terminal = selected?.view else { return }
+        if terminal.isFirstResponder {
+            terminal.resignFirstResponder()
+        } else {
+            terminal.becomeFirstResponder()
+        }
+    }
+
+    @objc private func interrupt() {
+        selected?.session?.sendInput(Data([0x03]))
+    }
+
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        guard newRows > 0, newCols > 0 else { return }
+        tabs.first { $0.view === source }?.session?.resize(rows: UInt(newRows), columns: UInt(newCols))
+    }
+
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        tabs.first { $0.view === source }?.session?.sendInput(Data(data))
+    }
+
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func scrolled(source: TerminalView, position: Double) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+    func bell(source: TerminalView) {}
+    func clipboardCopy(source: TerminalView, content: Data) {}
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+
+private final class LocalScriptViewController: UIViewController, UIDocumentPickerDelegate {
+    private let engine: NTTerminalEngine
+    private let editor = UITextView(usingTextLayoutManager: true)
+    private let output = UITextView()
+    private let status = UILabel()
+    private let streams = UISegmentedControl(items: ["stdout", "stderr"])
+    private var run: NTScriptRun?
+    private var running = false
+    private var timer: Timer?
+    private var scriptURL: URL?
+    private var importing = false
+    private var previousPreview: Data?
+    private static let maximumClipboardBytes = 8 * 1024 * 1024
+
+    init(engine: NTTerminalEngine) {
+        self.engine = engine
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(engine:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Local script"
+        view.backgroundColor = .systemBackground
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            barButtonSystemItem: .done, target: self, action: #selector(dismissEditor))
+        pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+        let configuration = UIPasteControl.Configuration()
+        configuration.displayMode = .labelOnly
+        let paste = UIPasteControl(configuration: configuration)
+        paste.target = self
+        paste.accessibilityIdentifier = "script.paste"
+        let files = row([
+            button("Import", #selector(importScript)), button("Export", #selector(exportScript)), paste,
+        ])
+        let actions = row([
+            button("Run", #selector(runScript)), button("Cancel", #selector(cancelRun)),
+            button("Copy", #selector(copyOutput)), button("Save log", #selector(exportOutput)),
+        ])
+        editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        editor.accessibilityIdentifier = "script.editor"
+        editor.accessibilityLabel = "Script editor"
+        editor.autocapitalizationType = .none
+        editor.autocorrectionType = .no
+        editor.smartQuotesType = .no
+        editor.smartDashesType = .no
+        editor.smartInsertDeleteType = .no
+        editor.spellCheckingType = .no
+        editor.backgroundColor = .secondarySystemBackground
+
+        output.font = editor.font
+        output.accessibilityIdentifier = "script.output"
+        output.isEditable = false
+        output.backgroundColor = .secondarySystemBackground
+        streams.selectedSegmentIndex = 0
+        streams.addTarget(self, action: #selector(changeStream), for: .valueChanged)
+        status.font = .systemFont(ofSize: 13)
+        status.accessibilityIdentifier = "script.status"
+        status.numberOfLines = 3
+        status.text = "Paste or import a UTF-8 shell script. Run sends it to the local shell."
+
+        let pane = UIStackView(arrangedSubviews: [files, editor, actions, status, streams, output])
+        pane.axis = .vertical
+        pane.spacing = 7
+        pane.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pane)
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            pane.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
+            pane.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 10),
+            pane.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -10),
+            pane.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -6),
+            editor.heightAnchor.constraint(equalTo: output.heightAnchor, multiplier: 1.4),
+        ])
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshOutput()
+        if running { startPreviewTimer() }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        timer?.invalidate()
+    }
+
+    private func row(_ items: [UIView]) -> UIStackView {
+        let row = UIStackView(arrangedSubviews: items)
+        row.distribution = .fillEqually
+        return row
+    }
+
+    private func button(_ title: String, _ action: Selector) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(title, for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        button.addTarget(self, action: action, for: .touchUpInside)
+        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        return button
+    }
+
+    @objc private func dismissEditor() { dismiss(animated: true) }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            status.text = "The clipboard has no text."
+            return
+        }
+        provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+            DispatchQueue.main.async {
+                if let text = object as? String {
+                    self?.insertPastedScript(text)
+                } else {
+                    self?.status.text = "Could not load clipboard text."
+                }
+            }
+        }
+    }
+
+    private func insertPastedScript(_ text: String) {
+        guard text.utf8.count <= Self.maximumClipboardBytes else {
+            status.text = "Clipboard text exceeds 8 MiB. Import a UTF-8 file instead."
+            return
+        }
+        let content = editor.text as NSString
+        let selection = editor.isFirstResponder ? editor.selectedRange : NSRange(location: 0, length: content.length)
+        editor.text = content.replacingCharacters(in: selection, with: text)
+        NTImportClipboardText(text)
+        status.text = "\(text.utf8.count) bytes pasted. Tap Run to execute."
+    }
+
+    @objc private func runScript() {
+        guard !running, let script = editor.text.data(using: .utf8), !script.isEmpty else { return }
+        editor.resignFirstResponder()
+        previousPreview = nil
+        output.text = nil
+        running = true
+        status.text = "Running \(script.count) bytes locally…"
+        let launched = ProcessInfo.processInfo.systemUptime
+        run = engine.run(script: script) { [weak self] exit, error in
+            guard let self else { return }
+            running = false
+            timer?.invalidate()
+            refreshOutput()
+            let seconds = ProcessInfo.processInfo.systemUptime - launched
+            status.text = error ?? String(format: "Exit %d · %.2f s · %d bytes", exit, seconds, script.count)
+        }
+        startPreviewTimer()
+    }
+
+    private func startPreviewTimer() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.refreshOutput()
+        }
+    }
+
+    @objc private func cancelRun() {
+        if running {
+            run?.cancel()
+            status.text = "Stopping script…"
+        }
+    }
+
+    private var selectedLog: URL? {
+        streams.selectedSegmentIndex == 0 ? run?.stdoutURL : run?.stderrURL
+    }
+
+    @objc private func changeStream() {
+        previousPreview = nil
+        output.text = nil
+        refreshOutput()
+    }
+
+    private func refreshOutput() {
+        guard let file = selectedLog, let handle = try? FileHandle(forReadingFrom: file) else { return }
+        defer { try? handle.close() }
+        let limit: UInt64 = 32 * 1024
+        guard let size = try? handle.seekToEnd() else { return }
+        do {
+            try handle.seek(toOffset: size > limit ? size - limit : 0)
+            let data = try handle.read(upToCount: Int(limit)) ?? Data()
+            guard data != previousPreview else { return }
+            previousPreview = data
+            output.text = String(decoding: data, as: UTF8.self)
+        } catch {
+            return
+        }
+    }
+
+    @objc private func copyOutput() {
+        guard let log = selectedLog,
+              let handle = try? FileHandle(forReadingFrom: log) else { return }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: Self.maximumClipboardBytes + 1),
+              data.count <= Self.maximumClipboardBytes,
+              let text = String(data: data, encoding: .utf8) else {
+            status.text = "Use Save log to export these bytes."
+            return
+        }
+        NTCopyClipboardText(text)
+        status.text = "\(data.count) bytes copied."
+    }
+
+    @objc private func importScript() {
+        importing = true
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.plainText, .shellScript], asCopy: true)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    @objc private func exportScript() {
+        let id = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        let file = directory.appendingPathComponent("NativeTerm-script-\(id.prefix(8)).sh")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(editor.text.utf8).write(to: file, options: .atomic)
+            scriptURL = file
+            export(file)
+        } catch {
+            status.text = "Could not prepare the script for export."
+        }
+    }
+
+    @objc private func exportOutput() {
+        guard let log = selectedLog, FileManager.default.fileExists(atPath: log.path) else { return }
+        export(log)
+    }
+
+    private func export(_ file: URL) {
+        importing = false
+        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if !importing {
+            if let file = urls.first { status.text = "Exported \(file.lastPathComponent)" }
+            finishExport()
+            return
+        }
+        guard let file = urls.first else { return }
+        status.text = "Importing script…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let scoped = file.startAccessingSecurityScopedResource()
+            defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+            var coordinationError: NSError?
+            var imported: (text: String, count: Int)?
+            NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &coordinationError) { url in
+                if let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
+                    imported = (text, data.count)
+                }
+            }
+            let result = coordinationError == nil ? imported : nil
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard let result else {
+                    self.status.text = "Could not import a UTF-8 script."
+                    return
+                }
+                self.editor.text = result.text
+                self.status.text = "\(result.count) bytes imported. Tap Run to execute."
+            }
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        finishExport()
+    }
+
+    private func finishExport() {
+        if let scriptURL {
+            try? FileManager.default.removeItem(at: scriptURL.deletingLastPathComponent())
+            self.scriptURL = nil
+        }
+    }
+}

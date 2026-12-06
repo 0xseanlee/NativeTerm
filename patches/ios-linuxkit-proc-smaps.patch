@@ -1,0 +1,198 @@
+diff --git a/fs/proc/pid.c b/fs/proc/pid.c
+index f589c9c..cc6d33c 100644
+--- a/fs/proc/pid.c
++++ b/fs/proc/pid.c
+@@ -1,9 +1,12 @@
+ #include <string.h>
++#include <sys/mman.h>
+ #include <sys/stat.h>
++#include <unistd.h>
+ #include "kernel/memory.h"
+ #include "kernel/calls.h"
+ #include "fs/proc.h"
+ #include "fs/fd.h"
++#include "fs/dev.h"
+ #include "fs/tty.h"
+ #include "kernel/fs.h"
+ #include "kernel/vdso.h"
+@@ -251,6 +254,148 @@ static int proc_pid_maps_show(struct proc_entry *entry, struct proc_data *buf) {
+     return 0;
+ }
+ 
++
++// Count guest bytes backed by resident host pages. On hosts with larger pages,
++// mincore reports residency at host-page granularity.
++static bool proc_smaps_resident(struct pt_entry *entry, pages_t pages, uint64_t *bytes) {
++    long host_page_size = sysconf(_SC_PAGESIZE);
++    if (host_page_size <= 0)
++        return false;
++    size_t host_page = (size_t) host_page_size;
++    uintptr_t start = (uintptr_t) entry->data->data + entry->offset;
++    uintptr_t end = start + ((uint64_t) pages << PAGE_BITS);
++    uintptr_t aligned = start - start % host_page;
++    while (aligned < end) {
++#ifdef __APPLE__
++        char states[64];
++#else
++        unsigned char states[64];
++#endif
++        size_t count = (end - aligned + host_page - 1) / host_page;
++        if (count > sizeof(states))
++            count = sizeof(states);
++        if (mincore((void *) aligned, count * host_page, states) < 0)
++            return false;
++        for (size_t i = 0; i < count; i++, aligned += host_page) {
++            // Darwin MINCORE_INCORE and Linux mincore both use the low bit.
++            if (states[i] & 1) {
++                uintptr_t first = aligned < start ? start : aligned;
++                uintptr_t last = aligned + host_page > end ? end : aligned + host_page;
++                *bytes += last - first;
++            }
++        }
++    }
++    return true;
++}
++
++static void proc_smaps_record(struct proc_data *buf, page_t start, page_t end,
++        unsigned flags, struct pt_entry *entry, bool rss_available, uint64_t rss) {
++    struct data *data = entry ? entry->data : NULL;
++    char path[MAX_PATH + 1] = "";
++    uint64_t offset = 0;
++    unsigned major = 0, minor = 0;
++    uint64_t inode = 0;
++    if (flags & P_GROWSDOWN) {
++        strcpy(path, "[stack]");
++    } else if (data && data->fd) {
++        // The first entry can have a host-alignment correction. The mapping
++        // offset is stored relative to that entry, not to the host allocation.
++        offset = data->file_offset + (entry->offset - data->backing_offset);
++        if (generic_getpath(data->fd, path) < 0)
++            path[0] = '\0';
++        struct statbuf st;
++        if (data->fd->mount->fs->fstat(data->fd, &st) == 0) {
++            major = dev_major(st.dev);
++            minor = dev_minor(st.dev);
++            inode = st.inode;
++        }
++    } else if (data && data->name) {
++        snprintf(path, sizeof(path), "%s", data->name);
++    }
++    proc_printf(buf, "%08llx-%08llx %c%c%c%c %08llx %02x:%02x %llu ",
++            (unsigned long long) start << PAGE_BITS, (unsigned long long) end << PAGE_BITS,
++            flags & P_READ ? 'r' : '-', flags & P_WRITE ? 'w' : '-',
++            flags & P_EXEC ? 'x' : '-', flags & P_SHARED ? 's' : 'p',
++            (unsigned long long) offset, major, minor, (unsigned long long) inode);
++    // Linux renders newlines in mapped paths as an octal escape.
++    const char *part = path;
++    const char *newline;
++    while ((newline = strchr(part, '\n')) != NULL) {
++        proc_buf_append(buf, part, newline - part);
++        proc_buf_append(buf, "\\012", 4);
++        part = newline + 1;
++    }
++    proc_printf(buf, "%s\n", part);
++    proc_printf(buf, "Size: %llu kB\nKernelPageSize: %u kB\n",
++            (unsigned long long) (end - start) * (PAGE_SIZE / 1024), (unsigned) (PAGE_SIZE / 1024));
++    if (rss_available)
++        proc_printf(buf, "Rss: %llu kB\n", (unsigned long long) rss / 1024);
++}
++
++static void proc_smaps_dump(struct mem *mem, struct proc_data *buf) {
++    read_wrlock(&mem->lock);
++    page_t page = 0;
++    page_t backed = 0;
++    const unsigned report_flags = P_RWX | P_SHARED | P_GROWSDOWN;
++    while (page < MEM_PAGES) {
++        struct mem_reservation *next = NULL;
++        for (struct mem_reservation *r = mem->reservations; r; r = r->next) {
++            if (r->start + r->pages > page && (!next || r->start < next->start))
++                next = r;
++        }
++        while (backed < MEM_PAGES && (backed < page || mem_pt(mem, backed) == NULL))
++            mem_next_page(mem, &backed);
++        page_t start = next && next->start < backed ? next->start : backed;
++        if (start < page)
++            start = page;
++        if (start >= MEM_PAGES)
++            break;
++
++        struct pt_entry *entry = mem_pt(mem, start);
++        bool reservation = next && next->start <= start;
++        unsigned flags = reservation ? next->flags : entry->flags;
++        uint64_t rss = 0;
++        bool rss_available = true;
++        page_t end;
++        if (reservation) {
++            end = next->start + next->pages;
++            // Materialized pages still belong to this reservation. Count each
++            // guest address once and skip the unallocated ranges in between.
++            while (backed < end) {
++                struct pt_entry *pt = mem_pt(mem, backed);
++                if (pt && !proc_smaps_resident(pt, 1, &rss))
++                    rss_available = false;
++                mem_next_page(mem, &backed);
++            }
++        } else {
++            page_t limit = next ? next->start : MEM_PAGES;
++            for (end = start + 1; end < limit; end++) {
++                struct pt_entry *pt = mem_pt(mem, end);
++                if (!pt || pt->data != entry->data || ((pt->flags ^ flags) & report_flags) ||
++                        pt->offset != entry->offset + ((uint64_t) (end - start) << PAGE_BITS))
++                    break;
++            }
++            rss_available = proc_smaps_resident(entry, end - start, &rss);
++            backed = end;
++        }
++        proc_smaps_record(buf, start, end, flags, reservation ? NULL : entry, rss_available, rss);
++        page = end;
++    }
++    read_wrunlock(&mem->lock);
++}
++
++static int proc_pid_smaps_show(struct proc_entry *entry, struct proc_data *buf) {
++    struct task *task = proc_get_task(entry);
++    if (!task)
++        return _ESRCH;
++    lock(&task->general_lock);
++    if (task->mem)
++        proc_smaps_dump(task->mem, buf);
++    unlock(&task->general_lock);
++    proc_put_task(task);
++    return 0;
++}
++
+ static ssize_t proc_pid_mem_pread(struct proc_entry *entry, struct proc_data *buf, off_t offset) {
+     struct task *task = proc_get_task(entry);
+     if (task == NULL)
+@@ -397,6 +542,7 @@ struct proc_children proc_pid_children = PROC_CHILDREN({
+     {"maps", .show = proc_pid_maps_show},
+     {"mem", .pread = proc_pid_mem_pread, .pwrite = proc_pid_mem_pwrite,
+         .seek = proc_pid_mem_seek},
++    {"smaps", .show = proc_pid_smaps_show},
+     {"stat", .show = proc_pid_stat_show},
+     {"statm", .show = proc_pid_statm_show},
+     {"task", S_IFDIR, .readdir = proc_pid_task_readdir},
+diff --git a/kernel/memory.c b/kernel/memory.c
+index 72f0c4c..6b32346 100644
+--- a/kernel/memory.c
++++ b/kernel/memory.c
+@@ -547,6 +547,7 @@ static int pt_map_accounted(struct mem *mem, page_t start, pages_t pages,
+     *data = (struct data) {
+         .data = memory,
+         .size = pages * PAGE_SIZE + offset,
++        .backing_offset = offset,
+ 
+ #if LEAK_DEBUG
+         .pid = current ? current->pid : 0,
+diff --git a/kernel/memory.h b/kernel/memory.h
+index 0fcae08..ab67481 100644
+--- a/kernel/memory.h
++++ b/kernel/memory.h
+@@ -96,6 +96,7 @@ struct data {
+     // for display in /proc/pid/maps
+     struct fd *fd;
+     size_t file_offset;
++    size_t backing_offset;
+     int jit_mod; // module cache; unconditional for app/kernel layout parity
+     const char *name;
+ #if LEAK_DEBUG

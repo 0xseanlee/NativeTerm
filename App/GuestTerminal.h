@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+typedef void (^NTTerminalOutput)(NSData *bytes, NSUInteger skippedBytes);
+typedef void (^NTTerminalExit)(int status, NSString * _Nullable error);
+
+@interface NTTerminalSession : NSObject
+@property (nonatomic, readonly) NSUUID *identifier;
+@property (nonatomic, readonly) NSURL *logURL;
+- (instancetype)init NS_UNAVAILABLE;
+- (void)sendInput:(NSData *)input;
+- (void)resizeRows:(NSUInteger)rows columns:(NSUInteger)columns NS_SWIFT_NAME(resize(rows:columns:));
+// Stop work attached to the guest session and wait for kernel cleanup.
+- (void)close;
+@end
+
+@interface NTScriptRun : NSObject
+@property (nonatomic, readonly) NSURL *stdoutURL;
+@property (nonatomic, readonly) NSURL *stderrURL;
+- (void)cancel;
+@end
+
+// Clipboard access is initiated by foreground UIKit actions.
+void NTImportClipboardText(NSString * _Nullable text);
+void NTCopyClipboardText(NSString *text);
+
+@interface NTTerminalEngine : NSObject
+// A nil rootDirectory gives isolated engine probes a fresh temporary root.
+- (instancetype)initWithDirectory:(NSURL *)directory rootDirectory:(nullable NSURL *)rootDirectory
+    NS_SWIFT_NAME(init(directory:rootDirectory:));
+// Output and completion are delivered on the main queue. Raw PTY bytes go to logURL.
+- (NTTerminalSession *)openWithRows:(NSUInteger)rows
+                           columns:(NSUInteger)columns
+                            output:(NTTerminalOutput)output
+                        completion:(NTTerminalExit)completion NS_SWIFT_NAME(open(rows:columns:output:completion:));
+- (NTScriptRun *)runScript:(NSData *)script completion:(NTTerminalExit)completion
+    NS_SWIFT_NAME(run(script:completion:));
+@end
+
+NS_ASSUME_NONNULL_END

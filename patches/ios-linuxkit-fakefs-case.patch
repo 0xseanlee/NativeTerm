@@ -1,0 +1,940 @@
+diff --git a/fs/fake-case.h b/fs/fake-case.h
+new file mode 100644
+index 0000000..3fc2ede
+--- /dev/null
++++ b/fs/fake-case.h
+@@ -0,0 +1,138 @@
++#ifndef FS_FAKE_CASE_H
++#define FS_FAKE_CASE_H
++
++#include <errno.h>
++#include <stdbool.h>
++#include <sqlite3.h>
++#include <string.h>
++#ifdef __APPLE__
++#include <CommonCrypto/CommonDigest.h>
++#endif
++
++#define FAKE_CASE_NAME_MAX 255
++#define FAKE_CASE_SCHEMA "create table case_names (backing text primary key, guest blob not null) without rowid"
++
++static inline int fake_case_mode(sqlite3 *db) {
++    sqlite3_stmt *stmt = NULL;
++    int rc = sqlite3_prepare_v2(db,
++            "select 1 from sqlite_master where type='table' and name='case_names'",
++            -1, &stmt, NULL);
++    if (rc == SQLITE_OK)
++        rc = sqlite3_step(stmt);
++    sqlite3_finalize(stmt);
++    return rc == SQLITE_ROW ? 1 : rc == SQLITE_DONE ? 0 : -EIO;
++}
++
++// Lowercase ASCII names live in the literal namespace. Everything else uses
++// a tagged lowercase SHA-256 key, even if host Unicode normalization would
++// treat two inputs as equivalents. Guest names remain byte-exact SQLite BLOBs.
++static inline bool fake_case_literal(const char *name, size_t len) {
++    for (size_t i = 0; i < len; i++) {
++        unsigned char c = name[i];
++        if ((c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-')
++            return false;
++    }
++    return true;
++}
++
++static inline int fake_case_record(sqlite3 *db, const char *key, const char *name, size_t len) {
++    sqlite3_stmt *stmt = NULL;
++    int rc = sqlite3_prepare_v2(db,
++            "insert into case_names values (?, ?) on conflict (backing) do update "
++            "set guest=excluded.guest where case_names.guest=excluded.guest", -1, &stmt, NULL);
++    if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
++    if (rc == SQLITE_OK) rc = sqlite3_bind_blob(stmt, 2, name, (int) len, SQLITE_STATIC);
++    if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
++    int changed = sqlite3_changes(db);
++    sqlite3_finalize(stmt);
++    // Fail closed if two distinct guest byte strings ever produce the same key.
++    return rc == SQLITE_DONE && changed == 1 ? 0 : -EIO;
++}
++
++static inline int fake_case_encode(sqlite3 *remember, const char *path, char *out, size_t size) {
++    size_t used = 0;
++    while (*path) {
++        if (*path == '/') {
++            if (used + 1 >= size)
++                return -ENAMETOOLONG;
++            out[used++] = *path++;
++            continue;
++        }
++        size_t len = strcspn(path, "/");
++        if (len > FAKE_CASE_NAME_MAX)
++            return -ENAMETOOLONG;
++        if (fake_case_literal(path, len)) {
++            if (used + len >= size)
++                return -ENAMETOOLONG;
++            memcpy(out + used, path, len);
++            used += len;
++        } else {
++#ifdef __APPLE__
++            unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++            static const char hex[] = "0123456789abcdef";
++            char key[1 + CC_SHA256_DIGEST_LENGTH * 2 + 1] = "~";
++            CC_SHA256(path, (CC_LONG) len, digest);
++            for (size_t j = 0; j < sizeof(digest); j++) {
++                key[1 + 2 * j] = hex[digest[j] >> 4];
++                key[2 + 2 * j] = hex[digest[j] & 15];
++            }
++            if (used + sizeof(key) > size)
++                return -ENAMETOOLONG;
++            if (remember && fake_case_record(remember, key, path, len) < 0)
++                return -EIO;
++            memcpy(out + used, key, sizeof(key) - 1);
++            used += sizeof(key) - 1;
++#else
++            return -ENOTSUP;
++#endif
++        }
++        path += len;
++    }
++    if (used >= size)
++        return -ENAMETOOLONG;
++    out[used] = '\0';
++    return 0;
++}
++
++static inline int fake_case_decode(sqlite3 *db, const char *path, char *out, size_t size) {
++    size_t used = 0;
++    while (*path) {
++        if (*path == '/') {
++            if (used + 1 >= size)
++                return -ENAMETOOLONG;
++            out[used++] = *path++;
++            continue;
++        }
++        size_t len = strcspn(path, "/");
++        if (len > FAKE_CASE_NAME_MAX)
++            return -EIO;
++        if (fake_case_literal(path, len)) {
++            if (used + len >= size)
++                return -ENAMETOOLONG;
++            memcpy(out + used, path, len);
++            used += len;
++        } else {
++            sqlite3_stmt *stmt = NULL;
++            int rc = sqlite3_prepare_v2(db, "select guest from case_names where backing = ?", -1, &stmt, NULL);
++            if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, path, (int) len, SQLITE_STATIC);
++            if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
++            int decoded = rc == SQLITE_ROW ? sqlite3_column_bytes(stmt, 0) : 0;
++            const char *name = decoded > 0 ? sqlite3_column_blob(stmt, 0) : NULL;
++            if (!name || decoded > FAKE_CASE_NAME_MAX || used + (size_t) decoded >= size ||
++                    memchr(name, '/', decoded) || memchr(name, '\0', decoded)) {
++                sqlite3_finalize(stmt);
++                return -EIO;
++            }
++            memcpy(out + used, name, decoded);
++            used += decoded;
++            sqlite3_finalize(stmt);
++        }
++        path += len;
++    }
++    if (used >= size)
++        return -ENAMETOOLONG;
++    out[used] = '\0';
++    return 0;
++}
++
++#endif
+diff --git a/fs/fake-db.c b/fs/fake-db.c
+index c0940e4..abd85a6 100644
+--- a/fs/fake-db.c
++++ b/fs/fake-db.c
+@@ -5,6 +5,7 @@
+ #include "debug.h"
+ #include "misc.h"
+ #include "fs/fake-db.h"
++#include "fs/fake-case.h"
+ 
+ static void db_check_error(struct fakefs_db *fs) {
+     int errcode = sqlite3_errcode(fs->db);
+@@ -326,6 +327,9 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
+     sqlite3_trace_v2(mount->db, SQLITE_TRACE_STMT, trace_callback, NULL);
+ #endif
+ 
++    int case_mode = fake_case_mode(fs->db);
++    if (case_mode < 0) goto init_fail;
++    fs->case_encoded = case_mode != 0;
+     err = fakefs_migrate(fs, root_fd);
+     if (err < 0)
+         return err;
+@@ -338,8 +342,11 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
+     if (stat(db_path, &statbuf) < 0) ERRNO_DIE("stat database");
+     ino_t db_inode = statbuf.st_ino;
+     sqlite3_stmt *statement = NULL;
+-    if (db_prepare_checked(fs, "select db_inode from meta", &statement) != SQLITE_OK) goto init_fail;
+-    if (db_step_checked(fs, statement, "select db_inode from meta") == SQLITE_ROW) {
++    // The encoded store uses guest inode IDs independent of host inode IDs.
++    // The legacy rebuild walks literal paths and must only run on raw stores.
++    if (!fs->case_encoded &&
++            db_prepare_checked(fs, "select db_inode from meta", &statement) != SQLITE_OK) goto init_fail;
++    if (statement && db_step_checked(fs, statement, "select db_inode from meta") == SQLITE_ROW) {
+         if ((uint64_t) sqlite3_column_int64(statement, 0) != db_inode) {
+             sqlite3_finalize(statement);
+             statement = NULL;
+diff --git a/fs/fake-db.h b/fs/fake-db.h
+index e5a0541..dc6fbbb 100644
+--- a/fs/fake-db.h
++++ b/fs/fake-db.h
+@@ -7,6 +7,7 @@
+ 
+ struct fakefs_db {
+     sqlite3 *db;
++    bool case_encoded;
+     struct {
+         sqlite3_stmt *begin_deferred;
+         sqlite3_stmt *begin_immediate;
+diff --git a/fs/fake.c b/fs/fake.c
+index 0a7b84e..8847079 100644
+--- a/fs/fake.c
++++ b/fs/fake.c
+@@ -21,6 +21,7 @@
+ #include "platform/platform.h"
+ #define ISH_INTERNAL
+ #include "fs/fake.h"
++#include "fs/fake-case.h"
+ 
+ // TODO document database
+ 
+@@ -247,6 +248,18 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
+ // this exists only to override readdir to fix the returned inode numbers
+ static struct fd_ops fakefs_fdops;
+ 
++// The guest path always drives metadata. Only paths passed to the host are encoded.
++static int fakefs_backing_path(struct fakefs_db *fs, const char *path, char *out, bool remember) {
++    if (!fs->case_encoded) {
++        strlcpy(out, path, MAX_PATH + 1);
++        return 0;
++    }
++    int err = fake_case_encode(remember ? fs->db : NULL, path, out, MAX_PATH + 1);
++    if (err == -ENAMETOOLONG)
++        return _ENAMETOOLONG;
++    return err < 0 ? _EIO : 0;
++}
++
+ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, int mode) {
+     struct fakefs_db *fs = &mount->fakefs;
+ 
+@@ -286,7 +299,21 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags,
+         fd->real_fd = fd_no;
+         fd->dir = NULL;
+     } else {
+-        fd = realfs.open(mount, path, flags, 0666);
++        char backing[MAX_PATH + 1];
++        bool remember = fs->case_encoded && (flags & O_CREAT_);
++        // Keep the namespace lookup short. Opening an existing FIFO can block.
++        if (remember)
++            db_begin_write(fs);
++        int err = fakefs_backing_path(fs, path, backing, remember);
++        if (remember) {
++            if (err < 0)
++                db_rollback(fs);
++            else
++                db_commit(fs);
++        }
++        if (err < 0)
++            return ERR_PTR(err);
++        fd = realfs.open(mount, backing, flags, 0666);
+         if (IS_ERR(fd))
+             return fd;
+     }
+@@ -342,13 +369,22 @@ step:
+         return ERR_PTR(_ENOENT);
+     }
+     const char *path = (const char *) sqlite3_column_text(stmt, 0);
+-    struct fd *fd = realfs.open(mount, path, O_RDWR_, 0);
++    char backing[MAX_PATH + 1];
++    int err = fakefs_backing_path(fs, path, backing, false);
++    if (err < 0) {
++        db_reset(fs, stmt);
++        db_rollback(fs);
++        return ERR_PTR(err);
++    }
++    struct fd *fd = realfs.open(mount, backing, O_RDWR_, 0);
+     if (PTR_ERR(fd) == _EISDIR)
+-        fd = realfs.open(mount, path, O_RDONLY_, 0);
++        fd = realfs.open(mount, backing, O_RDONLY_, 0);
+     if (PTR_ERR(fd) == _ENOENT)
+         goto step;
+     db_reset(fs, stmt);
+     db_commit(fs);
++    if (IS_ERR(fd))
++        return fd;
+     fd->fake_inode = inode;
+     fd->ops = &fakefs_fdops;
+     return fd;
+@@ -359,7 +395,12 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
+     if (is_under_readonly_bind_mount(dst))
+         return _EROFS;
+     db_begin_write(fs);
+-    int err = realfs.link(mount, src, dst);
++    char backing_src[MAX_PATH + 1], backing_dst[MAX_PATH + 1];
++    int err = fakefs_backing_path(fs, src, backing_src, false);
++    if (err == 0)
++        err = fakefs_backing_path(fs, dst, backing_dst, true);
++    if (err == 0)
++        err = realfs.link(mount, backing_src, backing_dst);
+     if (err < 0) {
+         db_rollback(fs);
+         return err;
+@@ -377,7 +418,10 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
+     if (is_under_bind_mount(path))
+         bind_mount_ensure_inode(fs, mount, path);
+     db_begin_write(fs);
+-    int err = realfs.unlink(mount, path);
++    char backing[MAX_PATH + 1];
++    int err = fakefs_backing_path(fs, path, backing, false);
++    if (err == 0)
++        err = realfs.unlink(mount, backing);
+     if (err < 0) {
+         db_rollback(fs);
+         return err;
+@@ -396,7 +440,10 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
+     if (is_under_bind_mount(path))
+         bind_mount_ensure_inode(fs, mount, path);
+     db_begin_write(fs);
+-    int err = realfs.rmdir(mount, path);
++    char backing[MAX_PATH + 1];
++    int err = fakefs_backing_path(fs, path, backing, false);
++    if (err == 0)
++        err = realfs.rmdir(mount, backing);
+     if (err < 0) {
+         db_rollback(fs);
+         return err;
+@@ -413,12 +460,21 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst)
+         return _EROFS;
+     db_begin_write(fs);
+     ino_t replaced = path_get_inode(fs, dst);
+-    path_rename(fs, src, dst);
+-    int err = realfs.rename(mount, src, dst);
++    if (replaced && replaced == path_get_inode(fs, src)) {
++        db_commit(fs);
++        return 0;
++    }
++    char backing_src[MAX_PATH + 1], backing_dst[MAX_PATH + 1];
++    int err = fakefs_backing_path(fs, src, backing_src, false);
++    if (err == 0)
++        err = fakefs_backing_path(fs, dst, backing_dst, true);
++    if (err == 0)
++        err = realfs.rename(mount, backing_src, backing_dst);
+     if (err < 0) {
+         db_rollback(fs);
+         return err;
+     }
++    path_rename(fs, src, dst);
+     db_commit(fs);
+     if (replaced != 0)
+         inode_check_orphaned(mount, replaced);
+@@ -430,8 +486,14 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
+     if (is_under_readonly_bind_mount(link))
+         return _EROFS;
+     db_begin_write(fs);
++    char backing[MAX_PATH + 1];
++    int err = fakefs_backing_path(fs, link, backing, true);
++    if (err < 0) {
++        db_rollback(fs);
++        return err;
++    }
+     // create a file containing the target
+-    int fd = openat(mount->root_fd, fix_path(link), O_WRONLY | O_CREAT | O_EXCL, 0666);
++    int fd = openat(mount->root_fd, fix_path(backing), O_WRONLY | O_CREAT | O_EXCL, 0666);
+     if (fd < 0) {
+         db_rollback(fs);
+         return errno_map();
+@@ -440,7 +502,7 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
+     close(fd);
+     if (res < 0) {
+         int saved_errno = errno;
+-        unlinkat(mount->root_fd, fix_path(link), 0);
++        unlinkat(mount->root_fd, fix_path(backing), 0);
+         db_rollback(fs);
+         errno = saved_errno;
+         return errno_map();
+@@ -466,11 +528,15 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
+         real_mode |= S_IFREG;
+     else
+         real_mode |= mode & S_IFMT;
+-    int err = realfs.mknod(mount, path, real_mode, 0);
++    db_begin_write(fs);
++    char backing[MAX_PATH + 1];
++    int err = fakefs_backing_path(fs, path, backing, true);
++    if (err == 0)
++        err = realfs.mknod(mount, backing, real_mode, 0);
+     if (err < 0 && err != _EEXIST) {
++        db_rollback(fs);
+         return err;
+     }
+-    db_begin_write(fs);
+     struct ish_stat stat;
+     stat.mode = mode;
+     stat.uid = current->euid;
+@@ -538,7 +604,10 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
+         fake_stat->ctime = platform_stat_ctime_sec(&real_stat);
+         err = 0;
+     } else {
+-        err = realfs.stat(mount, path, fake_stat);
++        char backing[MAX_PATH + 1];
++        err = fakefs_backing_path(fs, path, backing, false);
++        if (err == 0)
++            err = realfs.stat(mount, backing, fake_stat);
+     }
+     db_commit(fs);
+     if (err < 0)
+@@ -591,8 +660,11 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
+     struct fakefs_db *fs = &mount->fakefs;
+     if (is_under_readonly_bind_mount(path))
+         return _EROFS;
+-    if (attr.type == attr_size)
+-        return realfs.setattr(mount, path, attr);
++    if (attr.type == attr_size) {
++        char backing[MAX_PATH + 1];
++        int err = fakefs_backing_path(fs, path, backing, false);
++        return err < 0 ? err : realfs.setattr(mount, backing, attr);
++    }
+     db_begin_read(fs);
+     struct ish_stat ishstat;
+     ino_t inode;
+@@ -636,7 +708,10 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
+     if (is_under_readonly_bind_mount(path))
+         return _EROFS;
+     db_begin_write(fs);
+-    int err = realfs.mkdir(mount, path, 0777);
++    char backing[MAX_PATH + 1];
++    int err = fakefs_backing_path(fs, path, backing, true);
++    if (err == 0)
++        err = realfs.mkdir(mount, backing, 0777);
+     if (err < 0) {
+         db_rollback(fs);
+         return err;
+@@ -675,13 +750,38 @@ static ssize_t fakefs_readlink(struct mount *mount, const char *path, char *buf,
+         db_rollback(fs);
+         return _EINVAL;
+     }
+-    ssize_t err = realfs.readlink(mount, path, buf, bufsize);
+-    if (err == _EINVAL)
+-        err = file_readlink(mount, path, buf, bufsize);
++    char backing[MAX_PATH + 1];
++    ssize_t err = fakefs_backing_path(fs, path, backing, false);
++    if (err == 0) {
++        err = realfs.readlink(mount, backing, buf, bufsize);
++        if (err == _EINVAL)
++            err = file_readlink(mount, backing, buf, bufsize);
++    }
+     db_commit(fs);
+     return err;
+ }
+ 
++static int fakefs_getpath(struct fd *fd, char *out) {
++    struct fakefs_db *fs = &fd->mount->fakefs;
++    if (!fs->case_encoded)
++        return realfs_getpath(fd, out);
++
++    char backing[MAX_PATH + 1];
++    int err = realfs_getpath(fd, backing);
++    if (err < 0)
++        return err;
++    db_begin_read(fs);
++    err = fake_case_decode(fs->db, backing, out, MAX_PATH + 1);
++    db_commit(fs);
++    return err < 0 ? _EIO : 0;
++}
++
++static int fakefs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
++    char backing[MAX_PATH + 1];
++    int err = fakefs_backing_path(&mount->fakefs, path, backing, false);
++    return err < 0 ? err : realfs_utime(mount, backing, atime, mtime);
++}
++
+ static int fakefs_readdir(struct fd *fd, struct dir_entry *entry) {
+     assert(fd->ops == &fakefs_fdops);
+     int res;
+@@ -690,27 +790,37 @@ retry:
+     if (res <= 0)
+         return res;
+ 
+-    // this is annoying
+     char entry_path[MAX_PATH + 1];
+-    realfs_getpath(fd, entry_path);
+-
+-    /* Debug: log readdir for bind-mounted paths */
+-    if (strstr(entry_path, "minis") != NULL || strstr(entry_path, "Library/MinisChat") != NULL)
+-        fprintf(stderr, "fakefs_readdir: getpath=\"%s\" entry=\"%s\"\n", entry_path, entry->name);
++    res = fakefs_getpath(fd, entry_path);
++    if (res < 0)
++        return res;
+ 
++    struct fakefs_db *fs = &fd->mount->fakefs;
++    db_begin_read(fs);
++    if (fs->case_encoded) {
++        char name[sizeof(entry->name)];
++        if (fake_case_decode(fs->db, entry->name, name, sizeof(name)) < 0) {
++            db_rollback(fs);
++            return _EIO;
++        }
++        strcpy(entry->name, name);
++    }
+     if (strcmp(entry->name, "..") == 0) {
+-        if (strcmp(entry_path, "") != 0) {
++        if (*entry_path)
+             *strrchr(entry_path, '/') = '\0';
+-        }
+     } else if (strcmp(entry->name, ".") != 0) {
+-        // god I don't know what to do if this would overflow
+-        strcat(entry_path, "/");
+-        strcat(entry_path, entry->name);
++        size_t used = strlen(entry_path);
++        int written = snprintf(entry_path + used, sizeof(entry_path) - used, "/%s", entry->name);
++        if (written < 0 || (size_t) written >= sizeof(entry_path) - used) {
++            db_rollback(fs);
++            return _ENAMETOOLONG;
++        }
+     }
+-
+-    struct fakefs_db *fs = &fd->mount->fakefs;
+-    db_begin_read(fs);
+-    entry->inode = path_get_inode(fs, entry_path);
++    struct ish_stat st;
++    inode_t inode = 0;
++    if (path_read_stat(fs, entry_path, &st, &inode))
++        entry->type = (st.mode & S_IFMT) >> 12;
++    entry->inode = inode;
+     db_commit(fs);
+ 
+     if (entry->inode == 0) {
+@@ -722,7 +832,7 @@ retry:
+         if (entry->inode == 0)
+             goto retry;
+     }
+-    return res;
++    return 1;
+ }
+ 
+ static struct fd_ops fakefs_fdops;
+@@ -810,6 +920,9 @@ int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_o
+         return _ENODEV;
+     }
+ 
++    // A raw host bind cannot honor the encoded namespace.
++    if (g_fakefs_mount->fakefs.case_encoded)
++        return _EOPNOTSUPP;
+     const char *fixed = fix_path(linux_path);
+     fprintf(stderr, "fakefs_bind_mount: fix_path(\"%s\") => \"%s\" (len=%zu)\n",
+             linux_path, fixed, strlen(fixed));
+@@ -1067,8 +1180,8 @@ const struct fs_ops fakefs = {
+     .flock = realfs_flock,
+     .setattr = fakefs_setattr,
+     .fsetattr = fakefs_fsetattr,
+-    .getpath = realfs_getpath,
+-    .utime = realfs_utime,
++    .getpath = fakefs_getpath,
++    .utime = fakefs_utime,
+ 
+     .mkdir = fakefs_mkdir,
+     .rmdir = fakefs_rmdir,
+diff --git a/tools/fakefs.c b/tools/fakefs.c
+index 3e91ec0..0cad4cd 100644
+--- a/tools/fakefs.c
++++ b/tools/fakefs.c
+@@ -5,11 +5,16 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
++#ifdef __APPLE__
++#include <copyfile.h>
++#include <fts.h>
++#endif
+ #include <archive.h>
+ #include <archive_entry.h>
+ 
+ #define ISH_INTERNAL
+ #include "fs/fake-db.h"
++#include "fs/fake-case.h"
+ #include "fs/sqlutil.h"
+ #include "tools/fakefs.h"
+ #include "util/fchdir.h"
+@@ -77,7 +82,8 @@ static const char *schema = Q(
+     pragma user_version=3;
+ );
+ 
+-bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_error *err_out, struct progress p) {
++static bool fakefs_import_impl(const char *archive_path, const char *fs,
++        struct fakefsify_error *err_out, struct progress p, bool case_encoded) {
+     int err = mkdir(fs, 0777);
+     if (err < 0)
+         POSIX_ERR();
+@@ -98,6 +104,9 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
+     EXEC("pragma journal_mode=wal")
+     EXEC("begin");
+     EXEC(schema);
++    if (case_encoded) {
++        EXEC(FAKE_CASE_SCHEMA);
++    }
+ 
+     // open the archive
+     struct archive *archive = archive_read_new();
+@@ -133,6 +142,17 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
+         if (strcmp(entry_path, "") == 0)
+             archive_has_root = true;
+ 
++        char backing[MAX_PATH + 1];
++        if (case_encoded) {
++            int encoded = fake_case_encode(db, entry_path, backing, sizeof(backing));
++            if (encoded < 0) {
++                errno = -encoded;
++                POSIX_ERR();
++            }
++        } else {
++            strcpy(backing, entry_path);
++        }
++
+         const char *hardlink = archive_entry_hardlink(entry);
+         if (hardlink) {
+             char hardlink_path[MAX_PATH];
+@@ -140,7 +160,17 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
+                 fprintf(stderr, "warning: almost pwned by hardlink %s\n", hardlink);
+                 continue;
+             }
+-            if (linkat(root_fd, fix_path(hardlink_path), root_fd, fix_path(entry_path), 0) < 0)
++            char backing_source[MAX_PATH + 1];
++            if (case_encoded) {
++                int encoded = fake_case_encode(NULL, hardlink_path, backing_source, sizeof(backing_source));
++                if (encoded < 0) {
++                    errno = -encoded;
++                    POSIX_ERR();
++                }
++            } else {
++                strcpy(backing_source, hardlink_path);
++            }
++            if (linkat(root_fd, fix_path(backing_source), root_fd, fix_path(backing), 0) < 0)
+                 POSIX_ERR();
+             sqlite3_bind_blob64(insert_hardlink, 1, entry_path, strlen(entry_path), SQLITE_TRANSIENT);
+             sqlite3_bind_blob64(insert_hardlink, 2, hardlink_path, strlen(hardlink_path), SQLITE_TRANSIENT);
+@@ -149,7 +179,7 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
+         }
+ 
+         // mkdir -p
+-        char *entry_path_copy = strdup(entry_path);
++        char *entry_path_copy = strdup(backing);
+         char *slash = entry_path_copy;
+         while ((slash = strchr(*slash ? slash + 1 : slash, '/')) != NULL) {
+             *slash = '\0';
+@@ -170,23 +200,25 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
+             case AE_IFBLK:
+             case AE_IFCHR:
+             case AE_IFSOCK:
+-                fd = openat(root_fd, fix_path(entry_path), O_WRONLY | O_CREAT | O_TRUNC, 0666);
++                fd = openat(root_fd, fix_path(backing), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                 if (fd < 0) {
+-                    if (errno == EISDIR) continue; // assuming it's case insensitivity
++                    if (!case_encoded && errno == EISDIR) continue; // legacy case alias
+                     POSIX_ERR();
+                 }
+                 break;
+ 
+             case AE_IFDIR:
+-                err = mkdirat(root_fd, fix_path(entry_path), 0777);
++                err = mkdirat(root_fd, fix_path(backing), 0777);
+                 if (err < 0 && errno != EEXIST)
+                     POSIX_ERR();
+                 break;
+ 
+             case AE_IFIFO:
+                 lock_fchdir(root_fd);
+-                err = mkfifo(fix_path(entry_path), 0666);
++                err = mkfifo(fix_path(backing), 0666);
+                 unlock_fchdir();
++                if (err < 0)
++                    POSIX_ERR();
+                 break;
+         }
+         // second, fill in contents, if needed
+@@ -222,7 +254,7 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
+             times[0].tv_nsec = UTIME_OMIT;
+         if (!archive_entry_mtime_is_set(entry))
+             times[1].tv_nsec = UTIME_OMIT;
+-        err = utimensat(root_fd, fix_path(entry_path), times, 0);
++        err = utimensat(root_fd, fix_path(backing), times, 0);
+         if (err < 0)
+             POSIX_ERR();
+ 
+@@ -263,6 +295,213 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
+     return true;
+ }
+ 
++
++bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_error *err, struct progress progress) {
++    return fakefs_import_impl(archive_path, fs, err, progress, false);
++}
++
++bool fakefs_import_case(const char *archive_path, const char *fs, struct fakefsify_error *err, struct progress progress) {
++    return fakefs_import_impl(archive_path, fs, err, progress, true);
++}
++
++static int child_path(const char *parent, const char *child, char out[PATH_MAX]) {
++    int len = snprintf(out, PATH_MAX, "%s/%s", parent, child);
++    return len > 0 && len < PATH_MAX ? 0 : -ENAMETOOLONG;
++}
++
++int fakefs_validate_case(const char *fs) {
++    char metapath[PATH_MAX];
++    int err = child_path(fs, "meta.db", metapath);
++    if (err < 0)
++        return err;
++
++    sqlite3 *db = NULL;
++    int rc = sqlite3_open_v2(metapath, &db, SQLITE_OPEN_READONLY, NULL);
++    int mode = rc == SQLITE_OK ? fake_case_mode(db) : -EIO;
++    sqlite3_close(db);
++    return mode == 1 ? 0 : -EIO;
++}
++
++#ifdef __APPLE__
++struct upgrade_walk {
++    sqlite3 *db;
++    sqlite3_stmt *lookup;
++    sqlite3_stmt *seen;
++    sqlite3_stmt *track;
++    int root_fd;
++};
++
++static int upgrade_entry(struct upgrade_walk *walk, FTSENT *entry, const char *guest) {
++    char backing[MAX_PATH + 1];
++    int err = fake_case_encode(entry->fts_info == FTS_DP ? NULL : walk->db, guest, backing, sizeof(backing));
++    if (err < 0)
++        return err;
++    const char *name = fix_path(backing);
++    struct stat *st = entry->fts_statp;
++    struct timespec times[2] = {st->st_atimespec, st->st_mtimespec};
++    if (entry->fts_info == FTS_DP)
++        return utimensat(walk->root_fd, name, times, 0) == 0 ? 0 : -errno;
++
++    sqlite3_stmt *stmt = walk->lookup;
++    sqlite3_bind_blob(stmt, 1, guest, (int) strlen(guest), SQLITE_TRANSIENT);
++    int rc = sqlite3_step(stmt);
++    sqlite3_int64 inode = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
++    sqlite3_reset(stmt);
++    if (!inode)
++        return -EIO; // Untracked host entry or a legacy case alias. Keep the source.
++
++    stmt = walk->seen;
++    sqlite3_bind_int64(stmt, 1, inode);
++    rc = sqlite3_step(stmt);
++    if (rc == SQLITE_ROW) {
++        bool matches = (sqlite3_int64) st->st_dev == sqlite3_column_int64(stmt, 0) &&
++            (sqlite3_int64) st->st_ino == sqlite3_column_int64(stmt, 1);
++        const char *first = (const char *) sqlite3_column_text(stmt, 2);
++        err = !matches || S_ISDIR(st->st_mode) ? -EIO :
++            linkat(walk->root_fd, first, walk->root_fd, name, 0) == 0 ? 0 : -errno;
++    }
++    sqlite3_reset(stmt);
++    if (rc == SQLITE_ROW)
++        return err;
++    if (rc != SQLITE_DONE)
++        return -EIO;
++
++    stmt = walk->track;
++    sqlite3_bind_int64(stmt, 1, inode);
++    sqlite3_bind_int64(stmt, 2, st->st_dev);
++    sqlite3_bind_int64(stmt, 3, st->st_ino);
++    sqlite3_bind_text(stmt, 4, name, -1, SQLITE_TRANSIENT);
++    rc = sqlite3_step(stmt);
++    sqlite3_reset(stmt);
++    if (rc != SQLITE_DONE)
++        return -EIO;
++
++    if (S_ISDIR(st->st_mode)) {
++        if (*guest && mkdirat(walk->root_fd, name, 0777) < 0)
++            return -errno;
++        return 0;
++    }
++    if (S_ISFIFO(st->st_mode)) {
++        if (mkfifoat(walk->root_fd, name, 0666) < 0)
++            return -errno;
++    } else if (S_ISREG(st->st_mode)) {
++        int source = open(entry->fts_accpath, O_RDONLY | O_NOFOLLOW);
++        if (source < 0)
++            return -errno;
++        int destination = openat(walk->root_fd, name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0666);
++        err = destination < 0 ? -errno :
++            fcopyfile(source, destination, NULL, COPYFILE_DATA | COPYFILE_XATTR) < 0 ? -errno : 0;
++        if (destination >= 0 && close(destination) < 0 && err == 0)
++            err = -errno;
++        close(source);
++        if (err < 0)
++            return err;
++    } else {
++        return -ENOTSUP; // Physical symlinks, mounts and sockets are not sandbox data.
++    }
++    return utimensat(walk->root_fd, name, times, 0) == 0 ? 0 : -errno;
++}
++#endif
++
++int fakefs_upgrade_case(const char *legacy, const char *staging) {
++#ifndef __APPLE__
++    return -ENOTSUP;
++#else
++    char source[PATH_MAX], destination[PATH_MAX], target_db[PATH_MAX];
++    if (child_path(legacy, "meta.db", source) < 0 ||
++        child_path(staging, "meta.db", target_db) < 0)
++        return -ENAMETOOLONG;
++    if (mkdir(staging, 0777) < 0)
++        return -errno;
++    // Startup has exclusive access before any guest is mounted. Copy the DB
++    // and its WAL before opening SQLite, so recovery can only modify staging.
++    if (copyfile(source, target_db, NULL, COPYFILE_DATA | COPYFILE_EXCL | COPYFILE_NOFOLLOW) < 0)
++        return -errno;
++    if (child_path(legacy, "meta.db-wal", source) < 0 ||
++        child_path(staging, "meta.db-wal", destination) < 0)
++        return -ENAMETOOLONG;
++    struct stat wal;
++    if (lstat(source, &wal) == 0) {
++        if (!S_ISREG(wal.st_mode))
++            return -EINVAL;
++        if (copyfile(source, destination, NULL, COPYFILE_DATA | COPYFILE_EXCL | COPYFILE_NOFOLLOW) < 0)
++            return -errno;
++    } else if (errno != ENOENT) {
++        return -errno;
++    }
++    if (child_path(legacy, "data", source) < 0 ||
++        child_path(staging, "data", destination) < 0)
++        return -ENAMETOOLONG;
++    if (mkdir(destination, 0777) < 0)
++        return -errno;
++
++    struct upgrade_walk walk = {.root_fd = open(destination, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)};
++    if (walk.root_fd < 0)
++        return -errno;
++    int err = -EIO;
++    FTS *tree = NULL;
++    sqlite3_stmt *counts = NULL;
++    if (sqlite3_open_v2(target_db, &walk.db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
++        sqlite3_exec(walk.db, "pragma synchronous=full;begin;" FAKE_CASE_SCHEMA ";"
++            "create temp table migrated (inode integer primary key, dev integer, host integer, "
++            "backing text, unique(dev, host))", NULL, NULL, NULL) != SQLITE_OK ||
++        sqlite3_prepare_v2(walk.db, "select inode from paths join stats using(inode) where path=?", -1,
++            &walk.lookup, NULL) != SQLITE_OK ||
++        sqlite3_prepare_v2(walk.db, "select dev,host,backing from migrated where inode=?", -1,
++            &walk.seen, NULL) != SQLITE_OK ||
++        sqlite3_prepare_v2(walk.db, "insert into migrated values (?,?,?,?)", -1,
++            &walk.track, NULL) != SQLITE_OK)
++        goto done;
++
++    char *roots[] = {source, NULL};
++    tree = fts_open(roots, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
++    if (!tree)
++        goto done;
++    size_t source_len = strlen(source);
++    sqlite3_int64 checked = 0;
++    for (;;) {
++        errno = 0;
++        FTSENT *entry = fts_read(tree);
++        if (!entry) {
++            if (errno)
++                goto done;
++            break;
++        }
++        if (entry->fts_info != FTS_D && entry->fts_info != FTS_DP &&
++                entry->fts_info != FTS_F && entry->fts_info != FTS_DEFAULT)
++            goto done;
++        if (entry->fts_level == 0 && entry->fts_info != FTS_D && entry->fts_info != FTS_DP)
++            goto done;
++        int result = upgrade_entry(&walk, entry, entry->fts_path + source_len);
++        if (result < 0) {
++            err = result;
++            goto done;
++        }
++        if (entry->fts_info != FTS_DP)
++            checked++;
++    }
++
++    // The traversal verified the exact spelling and identity of every host entry.
++    // A reverse check detects missing host entries, including collapsed names.
++    if (sqlite3_prepare_v2(walk.db, "select count(*) from paths", -1, &counts, NULL) != SQLITE_OK ||
++        sqlite3_step(counts) != SQLITE_ROW || sqlite3_column_int64(counts, 0) != checked)
++        goto done;
++    err = sqlite3_exec(walk.db, "commit", NULL, NULL, NULL) == SQLITE_OK ? 0 : -EIO;
++
++done:
++    if (tree)
++        fts_close(tree);
++    sqlite3_finalize(counts);
++    sqlite3_finalize(walk.track);
++    sqlite3_finalize(walk.seen);
++    sqlite3_finalize(walk.lookup);
++    if (sqlite3_close(walk.db) != SQLITE_OK && err == 0)
++        err = -EIO;
++    close(walk.root_fd);
++    return err;
++#endif
++}
++
+ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_error *err_out, struct progress p) {
+     // open the archive
+     struct archive *archive = archive_write_new();
+@@ -286,6 +525,9 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
+     int err = sqlite3_open_v2(path_tmp, &db, SQLITE_OPEN_READONLY, NULL);
+     CHECK_ERR();
+     EXEC("begin");
++    int case_mode = fake_case_mode(db);
++    if (case_mode < 0)
++        HANDLE_ERR(db);
+ 
+     sqlite3_stmt *count_stmt = PREPARE("select count(path) from paths");
+     STEP(count_stmt);
+@@ -318,8 +560,18 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
+         archive_entry_set_gid(entry, stat.gid);
+         archive_entry_set_rdev(entry, stat.rdev);
+ 
++        char backing[MAX_PATH + 1];
++        const char *disk_path = path;
++        if (case_mode) {
++            int encoded = fake_case_encode(NULL, path + 1, backing, sizeof(backing));
++            if (encoded < 0) {
++                errno = -encoded;
++                POSIX_ERR();
++            }
++            disk_path = fix_path(backing);
++        }
+         struct stat real_stat;
+-        if (fstatat(root_fd, path, &real_stat, 0) < 0) {
++        if (fstatat(root_fd, disk_path, &real_stat, 0) < 0) {
+             if (errno == ENOENT) {
+                 printf("skipping %s\n", path);
+                 goto skip;
+@@ -327,6 +579,7 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
+             POSIX_ERR();
+         }
+         archive_entry_set_size(entry, real_stat.st_size);
++        archive_entry_set_nlink(entry, real_stat.st_nlink);
+ #if __APPLE__
+ #define TIMESPEC(x) st_##x##timespec
+ #elif __linux__
+@@ -339,7 +592,7 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
+         int fd = -1;
+         S_IFMT;
+         if (S_ISREG(stat.mode) || S_ISLNK(stat.mode))
+-            fd = openat(root_fd, path, O_RDONLY);
++            fd = openat(root_fd, disk_path, O_RDONLY);
+         if (S_ISLNK(stat.mode)) {
+             char buf[MAX_PATH+1];
+             ssize_t len = read(fd, buf, sizeof(buf)-1);
+diff --git a/tools/fakefs.h b/tools/fakefs.h
+index a273255..302ae6a 100644
+--- a/tools/fakefs.h
++++ b/tools/fakefs.h
+@@ -20,6 +20,9 @@ struct progress {
+ };
+ 
+ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_error *err_out, struct progress progress);
++bool fakefs_import_case(const char *archive_path, const char *fs, struct fakefsify_error *err_out, struct progress progress);
++int fakefs_upgrade_case(const char *legacy, const char *staging);
++int fakefs_validate_case(const char *fs);
+ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_error *err_out, struct progress progress);
+ 
+ #endif

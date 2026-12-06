@@ -1,0 +1,196 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        A10000000000000000000001 = { isa = PBXBuildFile; fileRef = A10000000000000000000011; };
+        A10000000000000000000002 = { isa = PBXBuildFile; fileRef = A10000000000000000000012; };
+        A10000000000000000000003 = { isa = PBXBuildFile; fileRef = A10000000000000000000016; };
+        A10000000000000000000004 = { isa = PBXBuildFile; productRef = A10000000000000000000081; };
+        A10000000000000000000005 = { isa = PBXBuildFile; fileRef = A10000000000000000000019; };
+        A10000000000000000000007 = { isa = PBXBuildFile; fileRef = A1000000000000000000001C; };
+        A10000000000000000000006 = { isa = PBXBuildFile; fileRef = A1000000000000000000001B; };
+
+        A10000000000000000000011 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+        A10000000000000000000012 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ProbeEngine.m; sourceTree = "<group>"; };
+        A10000000000000000000013 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ProbeEngine.h; sourceTree = "<group>"; };
+        A10000000000000000000014 = { isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Build.xcconfig; sourceTree = "<group>"; };
+        A10000000000000000000015 = { isa = PBXFileReference; explicitFileType = wrapper.application; path = NativeTerm.app; sourceTree = BUILT_PRODUCTS_DIR; };
+        A10000000000000000000016 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalViewController.swift; sourceTree = "<group>"; };
+        A10000000000000000000017 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestTerminal.h; sourceTree = "<group>"; };
+        A10000000000000000000018 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "NativeTerm-Bridging-Header.h"; sourceTree = "<group>"; };
+        A10000000000000000000019 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalUITests.swift; sourceTree = "<group>"; };
+        A1000000000000000000001A = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = NativeTermUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        A1000000000000000000001C = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+        A1000000000000000000001B = { isa = PBXFileReference; lastKnownFileType = text; path = "SwiftTerm-LICENSE.txt"; sourceTree = "<group>"; };
+
+        A10000000000000000000021 = { isa = PBXGroup; children = (A10000000000000000000022, A10000000000000000000024, A10000000000000000000023); sourceTree = "<group>"; };
+        A10000000000000000000022 = {
+            isa = PBXGroup;
+            path = App;
+            sourceTree = "<group>";
+            children = (A10000000000000000000011, A10000000000000000000012, A10000000000000000000013, A10000000000000000000014, A10000000000000000000016, A10000000000000000000017, A10000000000000000000018, A1000000000000000000001B, A1000000000000000000001C);
+        };
+        A10000000000000000000023 = { isa = PBXGroup; name = Products; children = (A10000000000000000000015, A1000000000000000000001A); sourceTree = "<group>"; };
+        A10000000000000000000024 = { isa = PBXGroup; path = UITests; children = (A10000000000000000000019); sourceTree = "<group>"; };
+
+        A10000000000000000000031 = {
+            isa = PBXShellScriptBuildPhase;
+            name = "Prepare ARM64 Linux interpreter";
+            alwaysOutOfDate = 1;
+            buildActionMask = 2147483647;
+            files = ();
+            inputPaths = (
+                "$(SRCROOT)/scripts/prepare-core.sh",
+                "$(SRCROOT)/App/GuestTools/top",
+                "$(SRCROOT)/scripts/staticdefine.py",
+                "$(SRCROOT)/patches/ios-linuxkit-fakefs-case.patch",
+                "$(SRCROOT)/patches/ios-linuxkit-proc-poll.patch",
+                "$(SRCROOT)/patches/ios-linuxkit-proc-smaps.patch",
+                "$(SRCROOT)/patches/ios-linuxkit-session-reap.patch",
+            );
+            outputPaths = (
+                "$(NATIVETERM_CORE)/meson/libish.a",
+                "$(NATIVETERM_CORE)/meson/libish_emu.a",
+                "$(NATIVETERM_CORE)/meson/libfakefs.a",
+                "$(NATIVETERM_CORE)/fakefs-import.o",
+                "$(NATIVETERM_CORE)/libarchive.a",
+                "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/root.tar.gz",
+                "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GuestTools/top",
+            );
+            runOnlyForDeploymentPostprocessing = 0;
+            shellPath = /bin/bash;
+            shellScript = "set -eu\n\"$SRCROOT/scripts/prepare-core.sh\"\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\ncp \"$NATIVETERM_CORE/root.tar.gz\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/root.tar.gz\"\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/GuestTools\"\ninstall -m 0444 \"$SRCROOT/App/GuestTools/top\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/GuestTools/top\"\n";
+        };
+        A10000000000000000000032 = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (A10000000000000000000001, A10000000000000000000002, A10000000000000000000003);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        A10000000000000000000033 = {
+            isa = PBXFrameworksBuildPhase;
+            buildActionMask = 2147483647;
+            files = (A10000000000000000000004);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        A10000000000000000000034 = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (A10000000000000000000005);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        A10000000000000000000035 = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (A10000000000000000000006, A10000000000000000000007);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+
+        A10000000000000000000041 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = A10000000000000000000062;
+            buildPhases = (A10000000000000000000031, A10000000000000000000032, A10000000000000000000033, A10000000000000000000035);
+            buildRules = ();
+            dependencies = ();
+            name = NativeTerm;
+            packageProductDependencies = (A10000000000000000000081);
+            productName = NativeTerm;
+            productReference = A10000000000000000000015;
+            productType = "com.apple.product-type.application";
+        };
+        A10000000000000000000042 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = A10000000000000000000063;
+            buildPhases = (A10000000000000000000034);
+            buildRules = ();
+            dependencies = (A10000000000000000000092);
+            name = NativeTermUITests;
+            productName = NativeTermUITests;
+            productReference = A1000000000000000000001A;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        A10000000000000000000051 = {
+            isa = PBXProject;
+            attributes = {
+                LastUpgradeCheck = 2700;
+                TargetAttributes = {
+                    A10000000000000000000041 = { CreatedOnToolsVersion = 27.0; };
+                    A10000000000000000000042 = { CreatedOnToolsVersion = 27.0; TestTargetID = A10000000000000000000041; };
+                };
+            };
+            buildConfigurationList = A10000000000000000000061;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            knownRegions = (en, Base);
+            mainGroup = A10000000000000000000021;
+            packageReferences = (A10000000000000000000080);
+            productRefGroup = A10000000000000000000023;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (A10000000000000000000041, A10000000000000000000042);
+        };
+
+        A10000000000000000000061 = { isa = XCConfigurationList; buildConfigurations = (A10000000000000000000071, A10000000000000000000072); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        A10000000000000000000062 = { isa = XCConfigurationList; buildConfigurations = (A10000000000000000000073, A10000000000000000000074); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        A10000000000000000000063 = { isa = XCConfigurationList; buildConfigurations = (A10000000000000000000075, A10000000000000000000076); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        A10000000000000000000071 = { isa = XCBuildConfiguration; buildSettings = {}; name = Debug; };
+        A10000000000000000000072 = { isa = XCBuildConfiguration; buildSettings = {}; name = Release; };
+        A10000000000000000000073 = { isa = XCBuildConfiguration; baseConfigurationReference = A10000000000000000000014; buildSettings = { GCC_OPTIMIZATION_LEVEL = 0; }; name = Debug; };
+        A10000000000000000000074 = { isa = XCBuildConfiguration; baseConfigurationReference = A10000000000000000000014; buildSettings = { GCC_OPTIMIZATION_LEVEL = s; }; name = Release; };
+        A10000000000000000000075 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                PRODUCT_BUNDLE_IDENTIFIER = org.nativeterm.poc.UITests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = "1,2";
+                TEST_TARGET_NAME = NativeTerm;
+            };
+            name = Debug;
+        };
+        A10000000000000000000076 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                PRODUCT_BUNDLE_IDENTIFIER = org.nativeterm.poc.UITests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = "1,2";
+                TEST_TARGET_NAME = NativeTerm;
+            };
+            name = Release;
+        };
+        A10000000000000000000080 = {
+            isa = XCRemoteSwiftPackageReference;
+            repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
+            requirement = { kind = revision; revision = 8e7a1e154f470e19c709a00a8768df348ba5fc43; };
+        };
+        A10000000000000000000081 = {
+            isa = XCSwiftPackageProductDependency;
+            package = A10000000000000000000080;
+            productName = SwiftTerm;
+        };
+        A10000000000000000000091 = {
+            isa = PBXContainerItemProxy;
+            containerPortal = A10000000000000000000051;
+            proxyType = 1;
+            remoteGlobalIDString = A10000000000000000000041;
+            remoteInfo = NativeTerm;
+        };
+        A10000000000000000000092 = {
+            isa = PBXTargetDependency;
+            target = A10000000000000000000041;
+            targetProxy = A10000000000000000000091;
+        };
+    };
+    rootObject = A10000000000000000000051;
+}

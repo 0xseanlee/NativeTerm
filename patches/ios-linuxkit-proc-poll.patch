@@ -1,0 +1,29 @@
+diff --git a/fs/proc.c b/fs/proc.c
+--- a/fs/proc.c
++++ b/fs/proc.c
+@@ -4,6 +4,7 @@
+ #include "kernel/fs.h"
+ #include "fs/proc.h"
+ #include "fs/path.h"
++#include "fs/poll.h"
+ 
+ static int proc_lookup(const char *path, struct proc_entry *entry) {
+     entry->meta = &proc_root;
+@@ -224,11 +225,17 @@ static int proc_close(struct fd *fd) {
+     return 0;
+ }
+ 
++static int proc_poll(struct fd *fd) {
++    // Regular proc files provide synchronous reads, including immediate EOF.
++    return S_ISREG(proc_entry_mode(&fd->proc.entry)) ? POLL_READ : 0;
++}
++
+ const struct fd_ops procfs_fdops = {
+     .pread = proc_pread,
+     .pwrite = proc_pwrite,
+     .lseek = proc_seek,
+     .readdir = proc_readdir,
++    .poll = proc_poll,
+     .close = proc_close,
+ };
+ 

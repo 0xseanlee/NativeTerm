@@ -1,0 +1,24 @@
+diff --git a/kernel/group.c b/kernel/group.c
+--- a/kernel/group.c
++++ b/kernel/group.c
+@@ -80,12 +80,18 @@
+ // Must lock pids_lock and task->group->lock
+ void task_leave_session(struct task *task) {
+     struct tgroup *group = task->group;
++    // Look up the session before removing its last member. Its leader may
++    // already have been reaped, so pid_get() can return NULL after unlinking.
++    struct pid *session = pid_get(group->sid);
+     list_remove_safe(&group->session);
+     if (group->tty) {
+         lock(&ttys_lock);
+-        if (list_empty(&pid_get(group->sid)->session)) {
++        if (session == NULL || list_empty(&session->session)) {
+             lock(&group->tty->lock);
+-            group->tty->session = 0;
++            if (group->tty->session == group->sid) {
++                group->tty->session = 0;
++                group->tty->fg_group = 0;
++            }
+             unlock(&group->tty->lock);
+         }
+         tty_release(group->tty);

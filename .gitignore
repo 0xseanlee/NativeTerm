@@ -1,0 +1,13 @@
+.build/
+.DS_Store
+xcuserdata/
+*.ipa
+*.mobileprovision
+*.p12
+output/
+docs/logs/
+*.xcresult
+*.p8
+*.key
+.env
+.env.*
