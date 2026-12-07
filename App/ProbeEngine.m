@@ -16,6 +16,7 @@
 
 #include "fs/devices.h"
 #include "fs/fd.h"
+#include "fs/poll.h"
 #include "fs/path.h"
 #include "fs/real.h"
 #include "fs/tty.h"
@@ -438,10 +439,24 @@ static int CloseClipboard(struct fd *fd) {
     return 0;
 }
 
+// Clipboard I/O is synchronous against a per-open memory buffer. A read
+// at EOF is ready, and a write over the size cap fails immediately (EFBIG).
+// Do not wait for UIKit here: poll_wait holds the guest poll lock.
+static int PollClipboard(struct fd *fd) {
+    if (!atomic_load(&clipboardActive))
+        return POLL_ERR;
+    switch (fd->flags & O_ACCMODE_) {
+        case O_RDONLY_: return POLL_READ;
+        case O_WRONLY_: return POLL_WRITE;
+        default: return POLL_ERR;
+    }
+}
+
 static struct dev_ops nativeClipboard = {
     .open = OpenClipboard,
     .fd.read = ReadClipboard,
     .fd.write = WriteClipboard,
+    .fd.poll = PollClipboard,
     .fd.close = CloseClipboard,
 };
 
@@ -666,6 +681,8 @@ static int Boot(NSURL *root, NSURL *socketPrefix, GuestDNSMode dns, ProbeReporte
     generic_mknodat(AT_PWD, "/dev/null", S_IFCHR | 0666, dev_make(MEM_MAJOR, DEV_NULL_MINOR));
     generic_mknodat(AT_PWD, "/dev/urandom", S_IFCHR | 0666, dev_make(MEM_MAJOR, DEV_URANDOM_MINOR));
     generic_mknodat(AT_PWD, "/dev/tty", S_IFCHR | 0666, dev_make(TTY_ALTERNATE_MAJOR, DEV_TTY_MINOR));
+    // Guest posix_openpt/openpty need the real master allocation device.
+    generic_mknodat(AT_PWD, "/dev/ptmx", S_IFCHR | 0666, dev_make(TTY_ALTERNATE_MAJOR, DEV_PTMX_MINOR));
     error = do_mount(&procfs, "proc", "/proc", "", 0);
     if (error < 0 || (error = do_mount(&devptsfs, "devpts", "/dev/pts", "", 0)) < 0) {
         return error;

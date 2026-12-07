@@ -6,6 +6,14 @@ final class TerminalUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testClipboardAndPTYDevices() {
+        let (app, terminal) = launchTerminal()
+        showKeyboard(app)
+        type(#"test -c /dev/ptmx && printf '\nNT_DEVICE_%s\n' PTMX_OK; printf 'NT_CLIP_%s\n' WRITE_OK >/dev/clipboard && printf '\nNT_DEVICE_%s\n' CLIP_OK"#, in: terminal)
+        waitForTerminal(terminal, pattern: #"(?m)^NT_DEVICE_CLIP_OK$"#)
+        waitForTerminal(terminal, pattern: #"(?m)^NT_DEVICE_PTMX_OK$"#)
+    }
+
     func testInitialLocalWorkflow() throws {
         XCUIDevice.shared.orientation = .portrait
         let (app, terminal) = launchTerminal()
