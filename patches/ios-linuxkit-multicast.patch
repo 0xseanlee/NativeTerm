@@ -1,0 +1,162 @@
+diff --git a/fs/sock.h b/fs/sock.h
+--- a/fs/sock.h
++++ b/fs/sock.h
+@@ -246,3 +246,8 @@
+ #define IP_RECVTTL_ 12
+-#define IP_RECVTOS_ 13
++#define IP_RECVTOS_ 13
++#define IP_MULTICAST_IF_ 32
++#define IP_MULTICAST_TTL_ 33
++#define IP_MULTICAST_LOOP_ 34
++#define IP_ADD_MEMBERSHIP_ 35
++#define IP_DROP_MEMBERSHIP_ 36
+ #define TCP_NODELAY_ 1
+@@ -254,3 +259,8 @@
+ #define TCP_CONGESTION_ 13
+-#define IPV6_UNICAST_HOPS_ 16
++#define IPV6_UNICAST_HOPS_ 16
++#define IPV6_MULTICAST_IF_ 17
++#define IPV6_MULTICAST_HOPS_ 18
++#define IPV6_MULTICAST_LOOP_ 19
++#define IPV6_JOIN_GROUP_ 20
++#define IPV6_LEAVE_GROUP_ 21
+ #define IPV6_RECVERR_ 25
+@@ -303,3 +313,8 @@
+             case IP_RECVTTL_: return IP_RECVTTL;
+-            case IP_RECVTOS_: return IP_RECVTOS;
++            case IP_RECVTOS_: return IP_RECVTOS;
++            case IP_MULTICAST_IF_: return IP_MULTICAST_IF;
++            case IP_MULTICAST_TTL_: return IP_MULTICAST_TTL;
++            case IP_MULTICAST_LOOP_: return IP_MULTICAST_LOOP;
++            case IP_ADD_MEMBERSHIP_: return IP_ADD_MEMBERSHIP;
++            case IP_DROP_MEMBERSHIP_: return IP_DROP_MEMBERSHIP;
+         } break;
+@@ -306,3 +321,8 @@
+         case IPPROTO_IPV6: switch (fake) {
+-            case IPV6_UNICAST_HOPS_: return IPV6_UNICAST_HOPS;
++            case IPV6_UNICAST_HOPS_: return IPV6_UNICAST_HOPS;
++            case IPV6_MULTICAST_IF_: return IPV6_MULTICAST_IF;
++            case IPV6_MULTICAST_HOPS_: return IPV6_MULTICAST_HOPS;
++            case IPV6_MULTICAST_LOOP_: return IPV6_MULTICAST_LOOP;
++            case IPV6_JOIN_GROUP_: return IPV6_JOIN_GROUP;
++            case IPV6_LEAVE_GROUP_: return IPV6_LEAVE_GROUP;
+             case IPV6_RECVERR_:
+diff --git a/fs/sock.c b/fs/sock.c
+--- a/fs/sock.c
++++ b/fs/sock.c
+@@ -2,3 +2,6 @@
+ #include <netinet/tcp.h>
+-#include <net/if.h>
++#include <net/if.h>
++#ifdef __APPLE__
++#include <ifaddrs.h>
++#endif
+ #include <poll.h>
+@@ -1126,3 +1129,25 @@
+ 
+-#define DEFAULT_TCP_CONGESTION "cubic"
++#define DEFAULT_TCP_CONGESTION "cubic"
++
++#ifdef __APPLE__
++// Convert explicit Linux interface indices to IPv4 addresses for Darwin.
++static int nt_multicast_address(int32_t index, struct in_addr *address) {
++    if (!index) return 0;
++    if (index < 0) return _EINVAL;
++    struct ifaddrs *all = NULL;
++    if (getifaddrs(&all) != 0) return errno_map();
++    int ret = _EADDRNOTAVAIL;
++    for (struct ifaddrs *p = all; p; p = p->ifa_next) {
++        if (!p->ifa_name || !p->ifa_addr || p->ifa_addr->sa_family != AF_INET)
++            continue;
++        if (if_nametoindex(p->ifa_name) == (unsigned)index) {
++            *address = ((struct sockaddr_in *)p->ifa_addr)->sin_addr;
++            ret = 0;
++            break;
++        }
++    }
++    freeifaddrs(all);
++    return ret;
++}
++#endif
+ 
+@@ -1204,3 +1229,42 @@
+ 
+-    int err = setsockopt(sock->real_fd, real_level, real_opt, value, value_len);
++#ifdef __APPLE__
++    if (level == IPPROTO_IP) {
++        if (option == IP_MULTICAST_TTL_ || option == IP_MULTICAST_LOOP_) {
++            int32_t number;
++            if (value_len == 1) number = (unsigned char)value[0];
++            else if (value_len == sizeof(number)) memcpy(&number, value, sizeof(number));
++            else { ret = _EINVAL; goto out; }
++            if (option == IP_MULTICAST_TTL_ && number == -1) number = 1;
++            if (option == IP_MULTICAST_TTL_ && (number < 0 || number > 255)) {
++                ret = _EINVAL; goto out;
++            }
++            unsigned char byte = option == IP_MULTICAST_LOOP_ ? number != 0 : number;
++            if (setsockopt(sock->real_fd, real_level, real_opt, &byte, sizeof(byte)) < 0)
++                ret = errno_map();
++            goto out;
++        }
++        if (option == IP_MULTICAST_IF_ || option == IP_ADD_MEMBERSHIP_ ||
++            option == IP_DROP_MEMBERSHIP_) {
++            struct ip_mreq request = {0};
++            int32_t index = 0;
++            if (option == IP_MULTICAST_IF_ && value_len == sizeof(struct in_addr)) {
++                memcpy(&request.imr_interface, value, sizeof(struct in_addr));
++            } else if (value_len == 8 || value_len == 12) {
++                memcpy(&request.imr_multiaddr, value, 4);
++                memcpy(&request.imr_interface, value + 4, 4);
++                if (value_len == 12) memcpy(&index, value + 8, 4);
++            } else { ret = _EINVAL; goto out; }
++            ret = nt_multicast_address(index, &request.imr_interface);
++            if (ret < 0) goto out;
++            const void *arg = option == IP_MULTICAST_IF_ ?
++                (const void *)&request.imr_interface : (const void *)&request;
++            socklen_t len = option == IP_MULTICAST_IF_ ?
++                sizeof(request.imr_interface) : sizeof(request);
++            if (setsockopt(sock->real_fd, real_level, real_opt, arg, len) < 0)
++                ret = errno_map();
++            goto out;
++        }
++    }
++#endif
++    int err = setsockopt(sock->real_fd, real_level, real_opt, value, value_len);
+     if (err < 0)
+@@ -1341,9 +1405,29 @@
+ 
+-        socklen_t real_value_len = value_len;
+-        int err = getsockopt(sock->real_fd, real_level, real_opt, value, &real_value_len);
+-        if (err < 0) {
+-            ret = errno_map();
+-            goto out;
+-        }
+-        value_len = real_value_len;
++#ifdef __APPLE__
++        if (level == IPPROTO_IP &&
++            (option == IP_MULTICAST_TTL_ || option == IP_MULTICAST_LOOP_)) {
++            unsigned char byte = 0;
++            socklen_t len = sizeof(byte);
++            if (getsockopt(sock->real_fd, real_level, real_opt, &byte, &len) < 0) {
++                ret = errno_map(); goto out;
++            }
++            if (buffer_len >= sizeof(int32_t)) {
++                int32_t number = byte;
++                memcpy(value, &number, sizeof(number));
++                value_len = sizeof(number);
++            } else {
++                if (buffer_len) value[0] = byte;
++                value_len = buffer_len ? 1 : 0;
++            }
++        } else
++#endif
++        {
++            socklen_t real_value_len = value_len;
++            int err = getsockopt(sock->real_fd, real_level, real_opt, value, &real_value_len);
++            if (err < 0) {
++                ret = errno_map();
++                goto out;
++            }
++            value_len = real_value_len;
++        }
+     }

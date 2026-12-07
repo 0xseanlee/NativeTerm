@@ -13,3 +13,5 @@
 | 套件試驗的網路 | 測試從 Alpine 與 PyPI 下載，受 resolver、網路和上游索引影響。固定的是 rootfs、引擎提交以及測試用 Python 套件版本。現有客體 resolver 設定會原樣保存。設備換網後的 resolver 更新尚待驗收。 |
 | 執行隔離與檔案系統 | Linux 客體與 App 共用 process。一般終端的 fakefs 保存在 App 的 Application Support。新版路徑使用區分大小寫的客體名稱編碼。超長巢狀路徑仍受宿主路徑長度及編碼後長度限制。遇到舊版已收合的名稱、資料不完整或物理宿主連結時，遷移會拒絕切換並留在原資料。客體看不到測試 Runner 的外部合成檔，這是客體 VFS 路徑測試。真機 iOS 沙盒與大小寫行為待實測。 |
 | 資料量與效能 | 文字預覽有上限，原始日誌落盤。模擬器已比對 350 行正常輸出及其後的搜尋操作。長時間輸出、實機記憶體和熱量，以及同裝置的 iSH 效能比較仍待驗收。 |
+
+- Network ABI patch pending validation; see [network acceptance](NETWORK_ACCEPTANCE.md).

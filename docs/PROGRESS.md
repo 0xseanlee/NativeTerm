@@ -272,3 +272,11 @@ Replace the extra shell icon with a native ellipsis menu in the original iSH key
 ## Build 14 — Protect interactive shells from accidental Ctrl+D
 
 Launch real terminal login shells with `/bin/sh -il -o ignoreeof`. Explicit `exit`, UI close, foreground program EOF and noninteractive scripts are unchanged. Session regression now sends byte 0x04 and checks that ash remains alive with its previous PID, variable and cwd. Relax obsolete hardcoded `linux:/# ` prompt expectation because login profiles can change PS1. BusyBox ash may still exit after its built-in limit of consecutive EOFs, or if the user disables ignoreeof; this is not an absolute EOF interception. Device and simulator runtime tests are pending.
+
+
+## 2026-12-07 — Network ABI repair (validation pending)
+
+- Added Linux IPv4/IPv6 multicast socket option mappings and Darwin IPv4 byte/integer and ip_mreqn conversions. Enabled the existing read-only route-netlink snapshot bridge before boot. Added the local-network permission description. No multicast entitlement or permission bypass is introduced.
+- Added `scripts/network_regression.py` for interface enumeration, multicast options, membership and TCP loopback. Source inspection only; device and simulator tests have not run.
+- User's iPhone 14 Pro RandomX light run reached 244 hashes in 70.182 s (~3.48 H/s) before app exit. Guest 4 GiB is not physical app memory. Need matching .ips/JetsamEvent and native resource telemetry; no crash, AES or JIT fix claimed.
+- Native Bonjour, authenticated RemotePairing relay, bounded background lifetime and actual cross-network signed installation remain unimplemented or unverified. Do not expose pairing ports publicly. See [network acceptance](NETWORK_ACCEPTANCE.md). Push to main triggers existing unsigned IPA workflow, not a runtime acceptance result.

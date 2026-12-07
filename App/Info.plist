@@ -8,6 +8,8 @@
     <string>When you explicitly read /dev/location, NativeTerm may continue location updates in the background so the terminal task can run. Close the reader to stop.</string>
     <key>UIBackgroundModes</key>
     <array><string>location</string></array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>NativeTerm uses your local network for terminal commands, SSH, and connections to your own paired devices.</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

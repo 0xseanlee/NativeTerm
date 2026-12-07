@@ -670,6 +670,8 @@ static void ConfigureLocation(void) {
 typedef enum { GuestDNSDisabled, GuestDNSOptional, GuestDNSRequired } GuestDNSMode;
 
 static int Boot(NSURL *root, NSURL *socketPrefix, GuestDNSMode dns, ProbeReporter report) {
+    // Read-only host interface snapshots; no route mutation or VPN control.
+    setenv("ISH_NETLINK_STUB", "1", 1);
 
     int error = mount_root(&fakefs, [root URLByAppendingPathComponent:@"data"].fileSystemRepresentation);
     if (error < 0 || (error = become_first_process()) < 0) {
