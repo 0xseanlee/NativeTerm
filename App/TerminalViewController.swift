@@ -400,6 +400,9 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         guard !openedInitialSession else { return }
         openedInitialSession = true
         #if targetEnvironment(simulator)
+        if let text = ProcessInfo.processInfo.environment["NATIVETERM_DIRECT_CLIPBOARD_FIXTURE"] {
+            UIPasteboard.general.string = text
+        }
         if let value = ProcessInfo.processInfo.environment["NATIVETERM_PASTE_FIXTURE_ID"],
            let id = UUID(uuidString: value),
            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
@@ -518,7 +521,23 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
     private func moreActions() -> [UIMenuElement] {
         let active = selected?.session != nil && selected?.closing == false
         let readers = NTLocationReaderCount()
+        let directReads = UserDefaults.standard.bool(forKey: "NTDirectClipboardReads")
         let clipboard = UIMenu(title: "Clipboard", image: UIImage(systemName: "clipboard"), children: [
+            UIAction(title: "Allow direct clipboard reads", state: directReads ? .on : .off) { [weak self] _ in
+                if directReads {
+                    UserDefaults.standard.set(false, forKey: "NTDirectClipboardReads")
+                    NTImportClipboardText(nil)
+                } else {
+                    let alert = UIAlertController(title: "Allow direct clipboard reads?",
+                        message: "Foreground Linux programs can read the current iOS clipboard using /dev/clipboard. Only enable this for trusted scripts. iOS paste permission still applies. You can turn this off at any time.",
+                        preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                    alert.addAction(UIAlertAction(title: "Allow", style: .default) { _ in
+                        UserDefaults.standard.set(true, forKey: "NTDirectClipboardReads")
+                    })
+                    self?.present(alert, animated: true)
+                }
+            },
             UIAction(title: "Read clipboard into guest") { _ in
                 NTImportClipboardText(UIPasteboard.general.string)
             },

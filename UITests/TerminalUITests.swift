@@ -14,6 +14,15 @@ final class TerminalUITests: XCTestCase {
         waitForTerminal(terminal, pattern: #"(?m)^NT_DEVICE_PTMX_OK$"#)
     }
 
+    func testDirectClipboardRead() {
+        let app = XCUIApplication()
+        let terminal = launchTerminal(app, directClipboardFixture: "NT_DIRECT_CLIPBOARD_MARKER")
+        showKeyboard(app)
+        type(#"cat /dev/clipboard; printf '\nNT_DIRECT_READ_%s\n' "$?""#, in: terminal)
+        waitForTerminal(terminal, pattern: #"(?m)^NT_DIRECT_CLIPBOARD_MARKER$"#, timeout: 35)
+        waitForTerminal(terminal, pattern: #"(?m)^NT_DIRECT_READ_0$"#)
+    }
+
     func testInitialLocalWorkflow() throws {
         XCUIDevice.shared.orientation = .portrait
         let (app, terminal) = launchTerminal()
@@ -750,11 +759,16 @@ final class TerminalUITests: XCTestCase {
     }
 
     private func launchTerminal(_ app: XCUIApplication, rootID: UUID? = nil, trace: Bool = false,
-                                waitForShell: Bool = true) -> XCUIElement {
+                                waitForShell: Bool = true, directClipboardFixture: String? = nil) -> XCUIElement {
         let evidenceID = UUID().uuidString
         app.launchEnvironment = ["NATIVETERM_UI_EVIDENCE_ID": evidenceID]
         if let fixture = ProcessInfo.processInfo.environment["NATIVETERM_PASTE_FIXTURE_ID"] {
             app.launchEnvironment["NATIVETERM_PASTE_FIXTURE_ID"] = fixture
+        }
+        if let directClipboardFixture {
+            app.launchEnvironment.removeValue(forKey: "NATIVETERM_PASTE_FIXTURE_ID")
+            app.launchEnvironment["NATIVETERM_DIRECT_CLIPBOARD_FIXTURE"] = directClipboardFixture
+            app.launchArguments += ["-NTDirectClipboardReads", "YES"]
         }
         if let rootID { app.launchEnvironment["NATIVETERM_UI_ROOT_ID"] = rootID.uuidString }
         if trace { app.launchEnvironment["ISH_SYSTRACE"] = "1" }

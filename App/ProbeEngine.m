@@ -378,6 +378,58 @@ void NTCopyClipboardText(NSString *text) {
     }
 }
 
+// Direct reads are an explicit persistent preference, not a background
+// clipboard observer. UIKit still enforces the system's paste permission.
+// Never hold ClipboardMonitor while waiting for the main queue.
+static int ReadSystemClipboard(NSData **output) {
+    __block NSData *result = nil;
+    __block int status = _EACCES;
+    const NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 30;
+    void (^read)(void) = ^{
+        if (NSProcessInfo.processInfo.systemUptime >= deadline ||
+            !atomic_load(&clipboardActive) ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+            ![NSUserDefaults.standardUserDefaults boolForKey:@"NTDirectClipboardReads"])
+            return;
+        NSString *text = UIPasteboard.generalPasteboard.string;
+        if (!atomic_load(&clipboardActive) ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+            ![NSUserDefaults.standardUserDefaults boolForKey:@"NTDirectClipboardReads"])
+            return;
+        if (!text)
+            return;
+        NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
+        if (!bytes) {
+            status = _EINVAL;
+            return;
+        }
+        if (bytes.length > 8 * 1024 * 1024) {
+            status = _EFBIG;
+            return;
+        }
+        result = bytes;
+        status = 0;
+    };
+    if (NSThread.isMainThread) {
+        read();
+    } else {
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            read();
+            dispatch_semaphore_signal(done);
+        });
+        // Bound the wait if UIKit is busy or a permission prompt is unanswered.
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)))
+            return _EACCES;
+    }
+    if (status == 0) {
+        if (!atomic_load(&clipboardActive))
+            return _EACCES;
+        *output = result;
+    }
+    return status;
+}
+
 static int OpenClipboard(int major, int minor, struct fd *fd) {
     fd->clipboard.buffer = NULL;
     fd->clipboard.generation = 0;
@@ -387,10 +439,18 @@ static int OpenClipboard(int major, int minor, struct fd *fd) {
         return _EINVAL;
     NSMutableData *buffer = [NSMutableData data];
     if ((fd->flags & O_ACCMODE_) == O_RDONLY_) {
-        @synchronized (ClipboardMonitor()) {
-            if (!clipboardText)
-                return _EACCES;
-            [buffer appendData:clipboardText];
+        if ([NSUserDefaults.standardUserDefaults boolForKey:@"NTDirectClipboardReads"]) {
+            NSData *bytes = nil;
+            int error = ReadSystemClipboard(&bytes);
+            if (error < 0)
+                return error;
+            [buffer appendData:bytes];
+        } else {
+            @synchronized (ClipboardMonitor()) {
+                if (!clipboardText)
+                    return _EACCES;
+                [buffer appendData:clipboardText];
+            }
         }
     }
     fd->clipboard.buffer = (void *)CFBridgingRetain(buffer);

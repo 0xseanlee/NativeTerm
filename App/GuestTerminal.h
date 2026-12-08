@@ -22,7 +22,7 @@ typedef void (^NTTerminalExit)(int status, NSString * _Nullable error);
 - (void)cancel;
 @end
 
-// Clipboard access is initiated by foreground UIKit actions.
+// Explicit clipboard snapshots and copies are initiated by foreground UIKit actions.
 void NTImportClipboardText(NSString * _Nullable text);
 void NTCopyClipboardText(NSString *text);
 // Number of currently open guest location devices (not a GPS availability guarantee).

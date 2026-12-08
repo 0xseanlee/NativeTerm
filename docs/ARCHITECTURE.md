@@ -37,7 +37,7 @@ Input Controller 接收 UTF-8 資料及明確貼上模式。大貼上在主執�
 - 終端介面以 UIKit 的安全區和鍵盤 layout guide 約束 PTY 的視窗大小。compact height 將中斷與鍵盤開關移入頂部單列。搜尋沿用 SwiftTerm 的 scrollback 索引與命中選取，再將 UIKit 的內容偏移移到命中的畫面位置。搜尋列暫時複用頂部空間，保留鍵盤以維持選取的列數。文字選取及按下複製後的系統剪貼簿寫入沿用 SwiftTerm。
 - Native Engine 使用獨立環境和工作目錄。若導入 offload，入口須限定精確的可用命令，權限由 App 注入。先跑 stdout/stderr、pipe、env、signal/cancel、truncation、退出碼及 VFS 寫入一致性驗收。
 - Files 的具權限 URL 生命周期與客體掛載分離。初版以選擇器匯入腳本副本並匯出腳本或日誌。後續資料夾橋接的範圍依使用者授權，應公開客體掛載點與來源。Bookmark 過期、搬移或撤銷時重新解析或請使用者授權。
-- Clipboard Bridge 在前景以主執行緒寫入系統剪貼簿。客體讀取由使用者動作提供的文字快照，離開前景便清除。寫入只保留有效的非空 UTF-8，來源 stdout 和 stderr 可分別選擇，同裝置寫入使用 `localOnly`。
+- Clipboard Bridge 在前景以主執行緒寫入系統剪貼簿。預設客體讀取由使用者動作提供的文字快照，離開前景便清除。使用者可明確開啟持久化的直接讀取設定；此時唯讀 open 會在前景主執行緒向系統請求目前剪貼簿，保留 iOS 授權並限制等待時間，不在背景監聽或讀取。寫入只保留有效的非空 UTF-8，來源 stdout 和 stderr 可分別選擇，同裝置寫入使用 `localOnly`。
 - 資料保留時記住日誌路徑、退出狀態與時間。使用有限的記憶體 ring buffer，支援長期保存的磁碟配額政策。Resource Monitor 在適當階段接收 memory-pressure 通知和 `ProcessInfo.thermalState`，回應方式以實測為準。
 - SSH 主機連線和主機金鑰由 SSH Engine 管理。金鑰和密碼在 Keychain，終端輸出與互動輸入採使用者明確選擇的目的地。
 

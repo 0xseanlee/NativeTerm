@@ -25,7 +25,7 @@
 
 ## 剪貼簿範例
 
-終端在前景時可透過 `/dev/clipboard` 寫入 UTF-8 文字。以 **Read clipboard into guest** 明確授權讀取，或在腳本頁使用 **Paste**／**Copy**，再用 `cat /dev/clipboard` 讀取已授權的內容。App 離開前景時會清除供客體讀取的副本。
+終端在前景時可透過 `/dev/clipboard` 讀寫 UTF-8 文字。預設仍為明確匯入模式：在「⋯ → Clipboard → Read clipboard into guest」或腳本頁使用 Paste／Copy，再讀取已授權快照。若要像 iSH 一樣直接讀取外部 App 剛複製的內容，在「⋯ → Clipboard → Allow direct clipboard reads」確認一次；設定會保留，亦可隨時取消。開啟後，每次唯讀 open 會在主執行緒請求目前系統剪貼簿，尊重 iOS 貼上授權；不會自動監聽剪貼簿，也不允許背景讀取。拒絕授權、離開前景或等待逾時會回傳 Permission denied；若剛同意系統提示仍失敗，可回到前景重試。注意只應對信任的 Linux 程式開啟此模式。App 離開前景時仍清除明確匯入的副本。
 
 ```sh
 printf '%s\n' '繁體中文' >/dev/clipboard
