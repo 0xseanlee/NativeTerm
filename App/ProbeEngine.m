@@ -147,6 +147,46 @@ static int WriteGuestFile(const char *path, NSData *bytes, mode_t mode, int flag
     return 0;
 }
 
+// Invoked on GuestQueue with a fresh guest task. Use guest filesystem APIs
+// so fakefs metadata, case sensitivity and permissions remain consistent.
+static int ImportGuestFile(int source, const char *path) {
+    struct fd *file = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0600);
+    if (IS_ERR(file))
+        return (int)PTR_ERR(file);
+    int status = 0;
+    const size_t capacity = 256 * 1024;
+    unsigned char *buffer = malloc(capacity);
+    if (!buffer)
+        status = -ENOMEM;
+    while (status == 0) {
+        ssize_t count = read(source, buffer, capacity);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count < 0) {
+            status = -EIO;
+            break;
+        }
+        if (count == 0)
+            break;
+        size_t offset = 0;
+        while (offset < (size_t)count) {
+            ssize_t written = file->ops->write(file, buffer + offset, (size_t)count - offset);
+            if (written <= 0) {
+                status = written < 0 ? (int)written : -EIO;
+                break;
+            }
+            offset += (size_t)written;
+        }
+    }
+    free(buffer);
+    int closed = fd_close(file);
+    if (status == 0 && closed < 0)
+        status = closed;
+    if (status < 0)
+        generic_unlinkat(AT_PWD, path);
+    return status;
+}
+
 static int ConfigureGuestDNS(void) {
     const char *path = "/etc/resolv.conf";
     struct statbuf status;
@@ -1205,6 +1245,70 @@ static bool StopSessionMembers(pid_t_ sid) {
                        columns:(word_t)MAX(1, MIN(columns, UINT16_MAX)) output:output];
     });
     return session;
+}
+
+- (void)importFiles:(NSArray<NSURL *> *)urls completion:(NTFileImportCompletion)completion {
+    // File providers may need time to download a selected document. Coordinate
+    // off the UI and guest queues, keeping the security scope valid until copied.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+        NSMutableArray<NSString *> *errors = [NSMutableArray array];
+        for (NSURL *url in urls) {
+            @autoreleasepool {
+                NSString *name = url.lastPathComponent;
+                if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."] ||
+                    [name containsString:@"/"] || [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+                    [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 255) {
+                    [errors addObject:@"Invalid file name."];
+                    continue;
+                }
+                NSString *path = [@"/root/imports/" stringByAppendingString:name];
+                BOOL scoped = [url startAccessingSecurityScopedResource];
+                NSError *coordinationError = nil;
+                __block int status = -EIO;
+                NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+                [coordinator coordinateReadingItemAtURL:url options:0 error:&coordinationError
+                    byAccessor:^(NSURL *resolved) {
+                    int source = open(resolved.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+                    if (source < 0)
+                        return;
+                    struct stat nativeStatus;
+                    if (fstat(source, &nativeStatus) == 0 && S_ISREG(nativeStatus.st_mode)) {
+                        dispatch_sync(GuestQueue(), ^{
+                            if (!self.attemptedBoot || self.bootStatus != 0)
+                                return;
+                            status = become_new_init_child();
+                            if (status != 0)
+                                return;
+                            status = generic_mkdirat(AT_PWD, "/root/imports", 0700);
+                            if (status == 0 || status == -EEXIST) {
+                                struct statbuf entry;
+                                status = generic_statat(AT_PWD, "/root/imports", &entry, false);
+                                if (status == 0)
+                                    status = S_ISDIR(entry.mode) ? ImportGuestFile(source, path.UTF8String) : -ENOTDIR;
+                            }
+                            task_discard_unstarted(current);
+                            current = NULL;
+                        });
+                    } else {
+                        status = -EINVAL;
+                    }
+                    close(source);
+                }];
+                if (scoped)
+                    [url stopAccessingSecurityScopedResource];
+                if (status == 0) {
+                    [paths addObject:path];
+                } else if (status == -EEXIST) {
+                    [errors addObject:[NSString stringWithFormat:@"%@: already exists; not overwritten.", name]];
+                } else {
+                    [errors addObject:[NSString stringWithFormat:@"%@: %@", name,
+                        coordinationError.localizedDescription ?: [NSString stringWithFormat:@"import failed (%d)", status]]];
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(paths, errors); });
+    });
 }
 
 - (NTScriptRun *)runScript:(NSData *)script completion:(NTTerminalExit)completion {

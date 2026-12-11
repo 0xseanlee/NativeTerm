@@ -198,7 +198,7 @@ private final class GuestTerminalView: TerminalView, UIGestureRecognizerDelegate
 }
 
 @objc(NativeTerminalViewController)
-final class NativeTerminalViewController: UIViewController, TerminalViewDelegate, UITextFieldDelegate {
+final class NativeTerminalViewController: UIViewController, TerminalViewDelegate, UITextFieldDelegate, UIDocumentPickerDelegate {
     private final class Tab {
         let view: GuestTerminalView
         let number: Int
@@ -289,6 +289,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
     private var selected: Tab?
     private var nextNumber = 1
     private var openedInitialSession = false
+    private var importingFiles = false
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -551,6 +552,10 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
                 guard let self else { return }
                 present(UINavigationController(rootViewController: scriptEditor), animated: true)
             },
+            UIAction(title: "Import files", subtitle: "/root/imports", image: UIImage(systemName: "square.and.arrow.down"),
+                     attributes: active && !importingFiles ? [] : .disabled) { [weak self] _ in
+                self?.openFileImport()
+            },
             UIMenu(title: "Files mounts", image: UIImage(systemName: "folder"), children: mountActions()),
             UIAction(title: "Background location", subtitle: readers > 0 ? "\(readers) open reader(s)" : "No open reader", image: UIImage(systemName: "location")) { [weak self] _ in
                 self?.showLocationStatus()
@@ -648,6 +653,41 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         })
         alert.addAction(UIAlertAction(title: "Done", style: .cancel))
         present(alert, animated: true)
+    }
+
+    private func openFileImport() {
+        guard !importingFiles else { return }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard !urls.isEmpty, !importingFiles else { return }
+        importingFiles = true
+        engine.importFiles(urls) { [weak self] paths, errors in
+            guard let self else { return }
+            self.importingFiles = false
+            let message = (paths + errors).joined(separator: "\n")
+            let alert = UIAlertController(title: "\(paths.count) file(s) imported",
+                                          message: message, preferredStyle: .alert)
+            if !paths.isEmpty {
+                alert.addAction(UIAlertAction(title: "Copy paths", style: .default) { _ in
+                    NTCopyClipboardText(paths.joined(separator: "\n"))
+                })
+            }
+            alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+            if self.presentedViewController === controller {
+                controller.dismiss(animated: true) { self.present(alert, animated: true) }
+            } else {
+                var presenter: UIViewController = self
+                while let next = presenter.presentedViewController, !next.isBeingDismissed {
+                    presenter = next
+                }
+                presenter.present(alert, animated: true)
+            }
+        }
     }
 
     private func exportTerminalLog() {

@@ -28,6 +28,8 @@ void NTCopyClipboardText(NSString *text);
 // Number of currently open guest location devices (not a GPS availability guarantee).
 NSUInteger NTLocationReaderCount(void);
 
+typedef void (^NTFileImportCompletion)(NSArray<NSString *> *paths, NSArray<NSString *> *errors);
+
 @interface NTTerminalEngine : NSObject
 // A nil rootDirectory gives isolated engine probes a fresh temporary root.
 - (instancetype)initWithDirectory:(NSURL *)directory rootDirectory:(nullable NSURL *)rootDirectory
@@ -37,6 +39,9 @@ NSUInteger NTLocationReaderCount(void);
                            columns:(NSUInteger)columns
                             output:(NTTerminalOutput)output
                         completion:(NTTerminalExit)completion NS_SWIFT_NAME(open(rows:columns:output:completion:));
+// Copy selected regular files through the guest filesystem; never execute them.
+- (void)importFiles:(NSArray<NSURL *> *)urls completion:(NTFileImportCompletion)completion
+    NS_SWIFT_NAME(importFiles(_:completion:));
 - (NTScriptRun *)runScript:(NSData *)script completion:(NTTerminalExit)completion
     NS_SWIFT_NAME(run(script:completion:));
 @end
