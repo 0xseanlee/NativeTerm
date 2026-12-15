@@ -403,10 +403,11 @@ static NSObject *ClipboardMonitor(void) {
     return monitor;
 }
 
-void NTImportClipboardText(NSString *text) {
+BOOL NTImportClipboardText(NSString *text) {
     NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
     @synchronized (ClipboardMonitor()) {
-        clipboardText = atomic_load(&clipboardActive) && bytes.length <= 8 * 1024 * 1024 ? bytes : nil;
+        clipboardText = atomic_load(&clipboardActive) && bytes && bytes.length <= 8 * 1024 * 1024 ? bytes : nil;
+        return clipboardText != nil;
     }
 }
 
@@ -535,7 +536,19 @@ static int CloseClipboard(struct fd *fd) {
     NSString *text = [[NSString alloc] initWithData:buffer encoding:NSUTF8StringEncoding];
     if (!text)
         return _EINVAL;
-    dispatch_async(dispatch_get_main_queue(), ^{ NTCopyClipboardText(text); });
+    // Publish the guest snapshot before close returns, not when UIKit later
+    // runs its queued update. Never re-import an older queued snapshot.
+    @synchronized (ClipboardMonitor()) {
+        if (!atomic_load(&clipboardActive))
+            return _EACCES;
+        clipboardText = [buffer copy];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (atomic_load(&clipboardActive)) {
+                [UIPasteboard.generalPasteboard setItems:@[@{@"public.utf8-plain-text": text}]
+                    options:@{UIPasteboardOptionLocalOnly: @YES}];
+            }
+        });
+    }
     return 0;
 }
 

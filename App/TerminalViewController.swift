@@ -149,6 +149,29 @@ private final class TerminalKeys: UIInputView {
 
 private final class GuestTerminalView: TerminalView, UIGestureRecognizerDelegate {
     var onFontChange: ((CGFloat) -> Void)?
+    var onPasteReview: ((String) -> Void)?
+
+    // Preserve real terminal stdin semantics. Review a risky paste before any
+    // bytes reach a program that might be waiting for an answer.
+    override func paste(_ sender: Any?) {
+        guard let text = UIPasteboard.general.string else { return }
+        if text.unicodeScalars.contains(where: { $0.value == 0xfffc }) ||
+            (!getTerminal().bracketedPasteMode &&
+                (text.contains("\n") || text.contains("\r"))) {
+            onPasteReview?(text)
+            return
+        }
+        sendReviewedPaste(text)
+    }
+
+    func sendReviewedPaste(_ text: String) {
+        // One delegate send keeps wrappers and payload in the same input queue.
+        if getTerminal().bracketedPasteMode {
+            send(txt: "\u{1b}[200~" + text + "\u{1b}[201~")
+        } else {
+            send(txt: text)
+        }
+    }
 
     func installZoom() {
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(zoomEnded))
@@ -539,8 +562,8 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
                     self?.present(alert, animated: true)
                 }
             },
-            UIAction(title: "Read clipboard into guest") { _ in
-                NTImportClipboardText(UIPasteboard.general.string)
+            UIAction(title: "Read clipboard into guest") { [weak self] _ in
+                self?.readClipboardIntoGuest()
             },
             UIAction(title: "Copy selection", attributes: selected?.view.selectionActive == true ? [] : .disabled) {
                 [weak self] _ in self?.copySelection()
@@ -577,6 +600,56 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
                 }
             ])
         ]
+    }
+
+    private func readClipboardIntoGuest() {
+        let imported = NTImportClipboardText(UIPasteboard.general.string)
+        let alert = UIAlertController(title: imported ? "Clipboard ready" : "Clipboard unavailable",
+            message: imported
+                ? "A foreground text snapshot is available at /dev/clipboard. With direct reads enabled, iOS must also permit paste access. Content is not displayed."
+                : "No permitted UTF-8 clipboard text (up to 8 MiB). Check iOS Paste from Other Apps permission, copy the text again and retry.",
+            preferredStyle: .alert)
+        if !imported {
+            alert.addAction(UIAlertAction(title: "iOS Settings", style: .default) { _ in
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            })
+        }
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func reviewTerminalPaste(_ text: String, terminal: GuestTerminalView) {
+        let attachment = text.unicodeScalars.contains(where: { $0.value == 0xfffc })
+        let multiline = text.contains("\n") || text.contains("\r")
+        var message = "\(text.utf8.count) UTF-8 bytes. "
+        if multiline {
+            message += "Multiline input can be consumed by read or another foreground program. Use Local Script for noninteractive shell commands. "
+        }
+        if attachment {
+            message += "Contains U+FFFC attachment markers. Remove them only if they are unwanted."
+        }
+        let alert = UIAlertController(title: "Review paste", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Paste as-is", style: .default) { [weak self, weak terminal] _ in
+            guard let terminal, self?.selected?.view === terminal else { return }
+            terminal.sendReviewedPaste(text)
+        })
+        if attachment {
+            alert.addAction(UIAlertAction(title: "Remove attachment markers and paste", style: .default) { [weak self, weak terminal] _ in
+                guard let terminal, self?.selected?.view === terminal else { return }
+                terminal.sendReviewedPaste(text.replacingOccurrences(of: "\u{fffc}", with: ""))
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Review in Local Script", style: .default) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.scriptEditor.prepareImportedText(text)
+                self.present(UINavigationController(rootViewController: self.scriptEditor), animated: true)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        present(alert, animated: true)
     }
 
     private func shellQuote(_ value: String) -> String {
@@ -788,6 +861,10 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
         accessory.settingsActions = { [weak self] in self?.appearanceActions() ?? [] }
         terminal.inputAccessoryView = accessory
         terminal.onFontChange = { [weak self] in self?.setFontSize($0) }
+        terminal.onPasteReview = { [weak self, weak terminal] text in
+            guard let terminal else { return }
+            self?.reviewTerminalPaste(text, terminal: terminal)
+        }
         terminal.installZoom()
         terminal.nativeForegroundColor = .white
         terminal.nativeBackgroundColor = terminalBackground
@@ -1009,6 +1086,16 @@ private final class LocalScriptViewController: UIViewController, UIDocumentPicke
             pane.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -6),
             editor.heightAnchor.constraint(equalTo: output.heightAnchor, multiplier: 1.4),
         ])
+    }
+
+    func prepareImportedText(_ text: String) {
+        loadViewIfNeeded()
+        guard !running else {
+            status.text = "A script is already running. Finish or cancel it before importing."
+            return
+        }
+        editor.text = text
+        status.text = "Review the text. Run executes a noninteractive script; stdin is /dev/null."
     }
 
     func prepareCommand(_ command: String) {

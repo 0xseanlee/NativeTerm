@@ -280,3 +280,8 @@ Launch real terminal login shells with `/bin/sh -il -o ignoreeof`. Explicit `exi
 - Added `scripts/network_regression.py` for interface enumeration, multicast options, membership and TCP loopback. Source inspection only; device and simulator tests have not run.
 - User's iPhone 14 Pro RandomX light run reached 244 hashes in 70.182 s (~3.48 H/s) before app exit. Guest 4 GiB is not physical app memory. Need matching .ips/JetsamEvent and native resource telemetry; no crash, AES or JIT fix claimed.
 - Native Bonjour, authenticated RemotePairing relay, bounded background lifetime and actual cross-network signed installation remain unimplemented or unverified. Do not expose pairing ports publicly. See [network acceptance](NETWORK_ACCEPTANCE.md). Push to main triggers existing unsigned IPA workflow, not a runtime acceptance result.
+
+
+## Build 19 — terminal paste review and clipboard snapshot ordering
+
+Preserve bracketed paste, require review for unbracketed multiline and U+FFFC text, offer explicit cleanup or Local Script review. Commit guest clipboard snapshot on close before asynchronous UIKit update; expose snapshot import success/failure without displaying content. Existing opt-in direct clipboard permission and background policy remain. Add bounded non-secret PTY/Node/HTTPS regression script and acceptance checklist. Source inspection only; physical device execution and HTTPS diagnosis pending.

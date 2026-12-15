@@ -15,3 +15,5 @@
 | 資料量與效能 | 文字預覽有上限，原始日誌落盤。模擬器已比對 350 行正常輸出及其後的搜尋操作。長時間輸出、實機記憶體和熱量，以及同裝置的 iSH 效能比較仍待驗收。 |
 
 - Network ABI patch pending validation; see [network acceptance](NETWORK_ACCEPTANCE.md).
+
+- 2026-12-15: multiline stdin, termios, U+FFFC paste, clipboard read permission and Node/npm/pnpm HTTPS: see [terminal acceptance](TERMINAL_INPUT_ACCEPTANCE.md). Clipboard snapshot timing and paste review changed; runtime validation pending. HTTPS root cause remains unknown.
