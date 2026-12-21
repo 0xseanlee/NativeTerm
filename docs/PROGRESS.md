@@ -288,3 +288,6 @@ Preserve bracketed paste, require review for unbracketed multiline and U+FFFC te
 
 ## Foreground BLE inspection
 CoreBluetooth on main queue, memory snapshot via guest character device. Explicit foreground opt-in for trusted sessions, no writes to peripherals. Source review only. Verify device registration, permissions, discovery, read and background clearing on iPhone. No hardware test yet.
+
+## BLE 21
+前景授權於本次 NT 執行期間恢復。背景清空結果並停止連線及掃描。ble enable 需確認，ble disable 取消。ble connected [服務 UUID] 按服務查詢系統已連線裝置，非完整配對清單。ble scan -v --sort [--xiaomi] 顯示廣播欄位，品牌僅推測。ble info UUID 查看記錄，ble rssi UUID 追蹤廣播 10 秒或讀取一次已連線裝置訊號。升級僅替換原版 Build 20 指令。Shell 語法檢查通過，實機待驗證。

@@ -43,7 +43,19 @@ static void ConfigureNTBLE(ProbeReporter report) {
         report([NSString stringWithFormat:@"[ble] device error %d", rc]);
         return;
     }
-    static const char script[] = "#!/bin/sh\ncase \"$1\" in\nscan|connect|read|disconnect)\n  printf '%s\\n' \"$*\" >/dev/ntble || exit 1\n  case \"$1\" in scan) sleep 9;; connect) sleep 4;; *) sleep 1;; esac ;;\ndevices|services|characteristics|status) ;;\n*) echo 'ble scan | devices | connect UUID | services | characteristics | read UUID | status | disconnect' >&2; exit 2;;\nesac\ncat /dev/ntble\n";
+    static const char script[] = "#!/bin/sh\ncase \"$1\" in\nenable|disable|connected|info|scan|connect|read|disconnect|rssi)\n  printf '%s\\n' \"$*\" >/dev/ntble || exit 1\n  case \"$1\" in\n    scan) sleep 9;;\n    connect) sleep 4;;\n    rssi) for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; cat /dev/ntble; done; exit;;\n    enable) sleep 1; i=0; while [ \"$(cat /dev/ntble)\" = disabled ] && [ \"$i\" -lt 12 ]; do sleep 1; i=$((i+1)); done;;\n    *) sleep 1;;\n  esac ;;\ndevices|services|characteristics|status) ;;\n*) echo 'ble enable | disable | connected [SERVICE...] | scan [-v] [--sort] [--xiaomi] | info UUID | rssi UUID | devices | connect UUID | services | characteristics | read UUID | status | disconnect' >&2; exit 2;;\nesac\ncat /dev/ntble\n";
     rc = WriteGuestFile("/usr/bin/ble", [NSData dataWithBytes:script length:sizeof(script)-1], 0755, O_EXCL_);
+    if (rc == _EEXIST) {
+        static const char previous[] = "#!/bin/sh\ncase \"$1\" in\nscan|connect|read|disconnect)\n  printf '%s\\n' \"$*\" >/dev/ntble || exit 1\n  case \"$1\" in scan) sleep 9;; connect) sleep 4;; *) sleep 1;; esac ;;\ndevices|services|characteristics|status) ;;\n*) echo 'ble scan | devices | connect UUID | services | characteristics | read UUID | status | disconnect' >&2; exit 2;;\nesac\ncat /dev/ntble\n";
+        struct fd *old = generic_open("/usr/bin/ble", O_RDONLY_ | O_NOFOLLOW_ | O_NONBLOCK_, 0);
+        if (!IS_ERR(old)) {
+            char buf[sizeof(previous)];
+            ssize_t n = old->ops->read ? old->ops->read(old, buf, sizeof(buf)) : -1;
+            fd_close(old);
+            if (n == sizeof(previous)-1 && !memcmp(buf, previous, sizeof(previous)-1)) {
+                rc = WriteGuestFile("/usr/bin/ble", [NSData dataWithBytes:script length:sizeof(script)-1], 0755, O_TRUNC_ | O_NOFOLLOW_);
+            }
+        }
+    }
     if (rc && rc != _EEXIST) report([NSString stringWithFormat:@"[ble] install error %d", rc]);
 }

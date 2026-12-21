@@ -49,3 +49,6 @@ cat /dev/location >/dev/null &
 
 ## BLE
 在 ⋯ → Advanced → Enable BLE 啟用所有本機工作階段的前景存取。只在信任目前腳本時開啟。依序用 `ble scan`、`ble connect <iOS UUID>`、`ble services`、`ble read 2A26`、`ble disconnect`。讀取需裝置支援。操作非同步，稍後用 `ble status` 查看最新快照。重新掃描會中斷連線。切入背景或選 Disable BLE 時清除原生快照，終端歷史仍保留。若已有 /usr/bin/ble 不覆蓋。
+
+## BLE 21
+前景授權於本次 NT 執行期間恢復。背景清空結果並停止連線及掃描。ble enable 需確認，ble disable 取消。ble connected [服務 UUID] 按服務查詢系統已連線裝置，非完整配對清單。ble scan -v --sort [--xiaomi] 顯示廣播欄位，品牌僅推測。ble info UUID 查看記錄，ble rssi UUID 追蹤廣播 10 秒或讀取一次已連線裝置訊號。升級僅替換原版 Build 20 指令。Shell 語法檢查通過，實機待驗證。

@@ -593,7 +593,7 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
                          attributes: selected == nil ? .disabled : []) { [weak self] _ in self?.selected?.view.scroll(toPosition: 1) }
             ]),
             UIMenu(title: "Advanced", image: UIImage(systemName: "gearshape"), children: [
-                UIAction(title: "Enable BLE for all local shells (foreground)") { _ in NTBluetooth.shared.enable() },
+                UIAction(title: "Enable BLE for local shells (resume on return)") { _ in NTBluetooth.shared.enable() },
                 UIAction(title: "Disable BLE and clear results") { _ in NTBluetooth.shared.disable() },
                 UIAction(title: "Interrupt (Ctrl+C)", attributes: active ? [] : .disabled) { [weak self] _ in self?.interrupt() },
                 UIAction(title: "Script logs (stdout / stderr)") { [weak self] _ in
@@ -1334,14 +1334,47 @@ private final class NTBluetooth: NSObject, CBCentralManagerDelegate, CBPeriphera
         }
     }
     var epoch = 0
+    var details = [UUID:String]()
+    var strength = [UUID:Int]()
+    var xiaomiOnly = false
+    var verbose = false
+    var sorted = false
+    var focus: UUID?
+    var resume = false
+    var tracking: UUID?
+    func requestEnable() {
+        if manager != nil { return }
+        guard var vc = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController else { return }
+        while let next = vc.presentedViewController { vc = next }
+        guard !(vc is UIAlertController) else { return }
+        let alert = UIAlertController(title: "啟用 BLE？", message: "所有本機終端都能在前景掃描、連線和讀取藍牙裝置。切回前景時會恢復權限，直到停用或結束 NT。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "啟用", style: .default) { _ in self.enable() })
+        vc.present(alert, animated: true)
+    }
     func enable() {
         guard manager == nil else { return }
         status = "waiting for Bluetooth"
         manager = CBCentralManager(delegate: self, queue: .main)
-        NotificationCenter.default.addObserver(self, selector: #selector(disable),
+        NotificationCenter.default.addObserver(self, selector: #selector(suspendBLE),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
     }
+        // Foreground access lasts only for this process.
+    @objc func suspendBLE() {
+        disable()
+        resume = true
+        NotificationCenter.default.addObserver(self, selector: #selector(resumeBLE),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+    @objc func resumeBLE() {
+        guard resume else { return }
+        NotificationCenter.default.removeObserver(self)
+        resume = false
+        enable()
+    }
     @objc func disable() {
+        resume = false
         NotificationCenter.default.removeObserver(self)
         reset()
         manager?.delegate = nil
@@ -1360,6 +1393,13 @@ private final class NTBluetooth: NSObject, CBCentralManagerDelegate, CBPeriphera
         pending = 0
         found.removeAll()
         rows.removeAll()
+        focus = nil
+        tracking = nil
+        strength.removeAll()
+        details.removeAll()
+        xiaomiOnly = false
+        verbose = false
+        sorted = false
     }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard central === manager else { return }
@@ -1367,11 +1407,52 @@ private final class NTBluetooth: NSObject, CBCentralManagerDelegate, CBPeriphera
         status = central.state == .poweredOn ? "ready" : "Bluetooth unavailable (\(central.state.rawValue))"
     }
     func run(_ input: String) {
+        let command = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if command == "enable" { requestEnable(); return }
+        if command == "disable" { disable(); return }
         guard let m = manager, m.state == .poweredOn else { return }
         let args = input.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         switch args.first {
+        case "connected":
+            let ids = args.count > 1 ? Array(args.dropFirst()) : ["1800","1801","180A","180D","180F","FE95","FEE0","FEE1","FDAB","FE86"]
+            guard ids.allSatisfy({ UUID(uuidString: $0) != nil || $0.range(of: "^(?:[a-fA-F0-9]{4}|[a-fA-F0-9]{8})$", options: .regularExpression) != nil }) else { status = "invalid service UUID"; return }
+            guard peer == nil else { status = "disconnect first"; return }
+            reset()
+            var services = [UUID:[String]]()
+            for id in ids {
+                for p in m.retrieveConnectedPeripherals(withServices: [CBUUID(string: id)]) {
+                    found[p.identifier] = p
+                    services[p.identifier, default: []].append(id)
+                    let name = (p.name ?? "-").components(separatedBy: .controlCharacters).joined()
+                    rows[p.identifier] = "\(p.identifier) \(name) services=\(services[p.identifier]!.joined(separator: ","))"
+                    details[p.identifier] = "system connected"
+                }
+            }
+            status = rows.isEmpty ? "NO result" : "system connected (service matches)"
+        case "info":
+            guard args.count == 2, let id = UUID(uuidString: args[1]), rows[id] != nil else { status = "unknown UUID"; return }
+            focus = id
+            status = (rows[id] ?? "") + " " + (details[id] ?? "")
+        case "rssi":
+            guard args.count == 2, let id = UUID(uuidString: args[1]), let p = found[id] else { status = "unknown UUID"; return }
+            if p === peer && p.state == .connected { p.readRSSI(); return }
+            guard peer == nil else { status = "disconnect first"; return }
+            reset()
+            tracking = id
+            status = "tracking"
+            m.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey:true])
+            let token = epoch
+            DispatchQueue.main.asyncAfter(deadline: .now()+10) {
+                guard self.epoch == token else { return }
+                m.stopScan()
+                self.tracking = nil
+                self.status = self.rows.isEmpty ? "NO result" : "finished"
+            }
         case "scan":
             reset()
+            verbose = args.contains("-v")
+            sorted = args.contains("--sort")
+            xiaomiOnly = args.contains("--xiaomi")
             status = "scanning"
             m.scanForPeripherals(withServices: nil)
             let token = epoch
@@ -1412,10 +1493,26 @@ private final class NTBluetooth: NSObject, CBCentralManagerDelegate, CBPeriphera
     func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard central === manager, central.isScanning, found.count < 150 else { return }
-        found[p.identifier] = p
+        if let id = tracking, id != p.identifier { return }
         let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? p.name ?? "-"
         let safe = name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
-        rows[p.identifier] = "\(p.identifier) \(RSSI) dBm \(String(safe))"
+        let ad = advertisementData
+        let manufacturer = ad[CBAdvertisementDataManufacturerDataKey] as? Data ?? Data()
+        let serviceData = ad[CBAdvertisementDataServiceDataKey] as? [CBUUID:Data] ?? [:]
+        let services = Set((ad[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []).map { $0.uuidString } + serviceData.keys.map { $0.uuidString }).sorted()
+        let mi = manufacturer.starts(with: [0x8f,0x03]) || services.contains("FE95") || name.lowercased().contains("xiaomi") || name.lowercased().contains("mi band")
+        guard !xiaomiOnly || mi else { return }
+        func hex(_ d: Data) -> String { d.map { String(format:"%02X", $0) }.joined() }
+        let can = (ad[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue
+        var fields = ["connectable=" + (can.map { $0 ? "yes" : "no" } ?? "?")]
+        if !manufacturer.isEmpty { fields.append("manufacturer=" + hex(manufacturer)) }
+        if !services.isEmpty { fields.append("services=" + services.joined(separator:",")) }
+        for (k,v) in serviceData { fields.append(k.uuidString + "=" + hex(v)) }
+        found[p.identifier] = p
+        strength[p.identifier] = RSSI.intValue
+        details[p.identifier] = fields.joined(separator:" ")
+        rows[p.identifier] = "\(p.identifier) \(RSSI) dBm \(String(safe))" + (mi ? " [Xiaomi?]" : "")
+        if tracking != nil { status = "tracking" }
     }
     func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
         guard p === peer else { return }
@@ -1453,6 +1550,10 @@ private final class NTBluetooth: NSObject, CBCentralManagerDelegate, CBPeriphera
         let ascii = String(data.map { (32...126).contains($0) ? Character(UnicodeScalar($0)) : "." })
         status = "\(c.uuid.uuidString) \(hex) \(ascii)"
     }
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        guard peripheral === peer else { return }
+        status = error == nil ? "\(RSSI) dBm" : "RSSI unavailable"
+    }
     func snapshot() -> String {
         var result = [status]
         if let p = peer {
@@ -1462,7 +1563,15 @@ private final class NTBluetooth: NSObject, CBCentralManagerDelegate, CBPeriphera
                     result.append("  \(c.uuid.uuidString) flags=\(c.properties.rawValue)" + (c.properties.contains(.read) ? " read" : ""))
                 }
             }
-        } else { result += rows.values.sorted() }
+         } else {
+            let keys = rows.keys.sorted { a,b in
+                if sorted && strength[a] != strength[b] { return (strength[a] ?? -200) > (strength[b] ?? -200) }
+                return a.uuidString < b.uuidString
+            }
+            for id in keys where focus == nil {
+                result.append((rows[id] ?? "") + ((verbose || focus != nil) ? " " + (details[id] ?? "") : ""))
+            }
+        }
         return result.joined(separator: "\n") + "\n"
     }
 }
