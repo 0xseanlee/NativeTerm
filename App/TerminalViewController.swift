@@ -593,6 +593,8 @@ final class NativeTerminalViewController: UIViewController, TerminalViewDelegate
                          attributes: selected == nil ? .disabled : []) { [weak self] _ in self?.selected?.view.scroll(toPosition: 1) }
             ]),
             UIMenu(title: "Advanced", image: UIImage(systemName: "gearshape"), children: [
+                UIAction(title: "Enable BLE for all local shells (foreground)") { _ in NTBluetooth.shared.enable() },
+                UIAction(title: "Disable BLE and clear results") { _ in NTBluetooth.shared.disable() },
                 UIAction(title: "Interrupt (Ctrl+C)", attributes: active ? [] : .disabled) { [weak self] _ in self?.interrupt() },
                 UIAction(title: "Script logs (stdout / stderr)") { [weak self] _ in
                     guard let self else { return }
@@ -1310,5 +1312,174 @@ private final class LocalScriptViewController: UIViewController, UIDocumentPicke
             try? FileManager.default.removeItem(at: scriptURL.deletingLastPathComponent())
             self.scriptURL = nil
         }
+    }
+}
+
+import CoreBluetooth
+
+// Main queue only. No restoration, background mode, or peripheral writes.
+private final class NTBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    static let shared = NTBluetooth()
+    var manager: CBCentralManager?
+    var found = [UUID: CBPeripheral]()
+    var rows = [UUID: String]()
+    var peer: CBPeripheral?
+    var values = [CBCharacteristic]()
+    var pending = 0
+    var status = "disabled" {
+        didSet {
+            ntBLELock.lock()
+            ntBLEOutput = snapshot()
+            ntBLELock.unlock()
+        }
+    }
+    var epoch = 0
+    func enable() {
+        guard manager == nil else { return }
+        status = "waiting for Bluetooth"
+        manager = CBCentralManager(delegate: self, queue: .main)
+        NotificationCenter.default.addObserver(self, selector: #selector(disable),
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
+    }
+    @objc func disable() {
+        NotificationCenter.default.removeObserver(self)
+        reset()
+        manager?.delegate = nil
+        manager = nil
+        status = "disabled"
+    }
+    func reset() {
+        epoch += 1
+        if manager?.state == .poweredOn {
+            manager?.stopScan()
+            if let p = peer { manager?.cancelPeripheralConnection(p) }
+        }
+        peer?.delegate = nil
+        peer = nil
+        values.removeAll()
+        pending = 0
+        found.removeAll()
+        rows.removeAll()
+    }
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        guard central === manager else { return }
+        reset()
+        status = central.state == .poweredOn ? "ready" : "Bluetooth unavailable (\(central.state.rawValue))"
+    }
+    func run(_ input: String) {
+        guard let m = manager, m.state == .poweredOn else { return }
+        let args = input.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        switch args.first {
+        case "scan":
+            reset()
+            status = "scanning"
+            m.scanForPeripherals(withServices: nil)
+            let token = epoch
+            DispatchQueue.main.asyncAfter(deadline: .now()+8) {
+                guard token == self.epoch else { return }
+                m.stopScan()
+                self.status = self.rows.isEmpty ? "NO result" : "scan complete"
+            }
+        case "connect":
+            guard peer == nil, args.count == 2, let id = UUID(uuidString: args[1]),
+                  let p = found[id] else { status = "scan first or disconnect current device"; return }
+            epoch += 1
+            m.stopScan()
+            peer = p
+            p.delegate = self
+            status = "connecting \(id)"
+            m.connect(p)
+            let token = epoch
+            DispatchQueue.main.asyncAfter(deadline: .now()+15) {
+                if token == self.epoch && p.state == .connecting {
+                    self.reset()
+                    self.status = "connection timeout"
+                }
+            }
+        case "disconnect":
+            reset()
+            status = "disconnected"
+        case "read":
+            guard args.count == 2, let p = peer, p.state == .connected else { status = "connect first"; return }
+            let matches = values.filter { $0.uuid.uuidString == args[1].uppercased() }
+            guard matches.count == 1, let c = matches.first, c.properties.contains(.read)
+            else { status = "UUID absent, ambiguous or unreadable"; return }
+            status = "reading"
+            p.readValue(for: c)
+        default: status = "invalid command"
+        }
+    }
+    func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard central === manager, central.isScanning, found.count < 150 else { return }
+        found[p.identifier] = p
+        let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? p.name ?? "-"
+        let safe = name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        rows[p.identifier] = "\(p.identifier) \(RSSI) dBm \(String(safe))"
+    }
+    func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
+        guard p === peer else { return }
+        status = "discovering"
+        p.discoverServices(nil)
+    }
+    func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+        guard p === peer else { return }
+        reset()
+        status = "connection failed"
+    }
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        guard p === peer else { return }
+        reset()
+        status = "disconnected"
+    }
+    func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        guard p === peer else { return }
+        guard error == nil, let services = p.services else { status = "service discovery failed"; return }
+        pending = services.count
+        status = pending == 0 ? "NO result" : "discovering characteristics"
+        for s in services { p.discoverCharacteristics(nil, for: s) }
+    }
+    func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard p === peer else { return }
+        values += service.characteristics ?? []
+        pending -= 1
+        if error != nil { status = "partial discovery" }
+        if pending == 0 && status != "partial discovery" { status = "connected \(p.identifier)" }
+    }
+    func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
+        guard p === peer else { return }
+        guard error == nil, let data = c.value else { status = "read failed"; return }
+        let hex = data.map { String(format: "%02X", $0) }.joined()
+        let ascii = String(data.map { (32...126).contains($0) ? Character(UnicodeScalar($0)) : "." })
+        status = "\(c.uuid.uuidString) \(hex) \(ascii)"
+    }
+    func snapshot() -> String {
+        var result = [status]
+        if let p = peer {
+            for s in p.services ?? [] {
+                result.append("service " + s.uuid.uuidString)
+                for c in s.characteristics ?? [] {
+                    result.append("  \(c.uuid.uuidString) flags=\(c.properties.rawValue)" + (c.properties.contains(.read) ? " read" : ""))
+                }
+            }
+        } else { result += rows.values.sorted() }
+        return result.joined(separator: "\n") + "\n"
+    }
+}
+
+private let ntBLELock = NSLock()
+private var ntBLEOutput = "disabled\n"
+@_cdecl("NTBLECopy")
+func ntBLECopy() -> UnsafeMutablePointer<CChar>? {
+    ntBLELock.lock()
+    defer { ntBLELock.unlock() }
+    return strdup(ntBLEOutput)
+}
+@_cdecl("NTBLECommand")
+func ntBLECommand(_ bytes: UnsafePointer<CChar>) {
+    let cmd = String(cString: bytes)
+    DispatchQueue.main.async {
+        guard UIApplication.shared.applicationState == .active else { return }
+        NTBluetooth.shared.run(cmd)
     }
 }

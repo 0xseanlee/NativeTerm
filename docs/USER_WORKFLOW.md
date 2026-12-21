@@ -46,3 +46,6 @@ cat /dev/location >/dev/null &
 ```
 
 停止時以 `kill` 終止該程序，或在前景執行 `cat /dev/location` 並按 Ctrl+C。關閉最後一個 `/dev/location` 讀取端就會停止定位更新。權限可在 iOS「設定 → 隱私權與安全性 → 定位服務 → NativeTerm」變更。裝置會向讀取端提供實際座標，請勿將輸出傳送到不信任的程式。需要 iOS 授權、背景定位可用及應用未遭系統終止；**不保證永久背景執行**。實機行為仍待驗證。
+
+## BLE
+在 ⋯ → Advanced → Enable BLE 啟用所有本機工作階段的前景存取。只在信任目前腳本時開啟。依序用 `ble scan`、`ble connect <iOS UUID>`、`ble services`、`ble read 2A26`、`ble disconnect`。讀取需裝置支援。操作非同步，稍後用 `ble status` 查看最新快照。重新掃描會中斷連線。切入背景或選 Disable BLE 時清除原生快照，終端歷史仍保留。若已有 /usr/bin/ble 不覆蓋。

@@ -285,3 +285,6 @@ Launch real terminal login shells with `/bin/sh -il -o ignoreeof`. Explicit `exi
 ## Build 19 — terminal paste review and clipboard snapshot ordering
 
 Preserve bracketed paste, require review for unbracketed multiline and U+FFFC text, offer explicit cleanup or Local Script review. Commit guest clipboard snapshot on close before asynchronous UIKit update; expose snapshot import success/failure without displaying content. Existing opt-in direct clipboard permission and background policy remain. Add bounded non-secret PTY/Node/HTTPS regression script and acceptance checklist. Source inspection only; physical device execution and HTTPS diagnosis pending.
+
+## Foreground BLE inspection
+CoreBluetooth on main queue, memory snapshot via guest character device. Explicit foreground opt-in for trusted sessions, no writes to peripherals. Source review only. Verify device registration, permissions, discovery, read and background clearing on iPhone. No hardware test yet.
